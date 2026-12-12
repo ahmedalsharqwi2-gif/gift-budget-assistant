@@ -26,7 +26,7 @@ The agent publishes its protocol manifest at startup, which is what lets ASI:One
 ## Under the hood
 
 - `agent.py` — the agent (chat protocol, budget parsing, live FX, gift catalogue, share payload)
-- `tests/test_budget.py` — regression tests for the parsing cases that broke in production
-- Deployed commit: `2e3ff38`
+- `tests/test_budget.py` — regression tests for the parsing cases that broke in production, plus the card shape
+- Deployed commit: `6c9c7cd`
 
 Built for Merry Shipmas 2026, Fetch.ai challenge.
