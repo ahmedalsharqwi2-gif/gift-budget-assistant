@@ -359,14 +359,108 @@ def _score(row: dict[str, Any], interests: list[str]) -> int:
     return hits
 
 
+INTEREST_EXTRAS: dict[str, dict[str, list[dict[str, Any]]]] = {
+    "coffee": {
+        "small": [
+            {"ar": "بُن مختص محمّص قريب من تاريخ الطلب", "en": "Freshly roasted specialty coffee beans",
+             "why_ar": "لأنه بيحب القهوة بجد، فالبُن الطازة حاجة بيستهلكها ويطلب تاني، مش هدية بتتحط على الرف.",
+             "why_en": "Because they really love coffee, fresh beans get used up and re-ordered instead of sitting on a shelf.",
+             "var_ar": "محمّص فاتح أو وسط، ٢٥٠ جرام.", "var_en": "A light or medium roast, 250 g.",
+             "cau_ar": "اتأكد من تاريخ التحميص مش تاريخ الصلاحية.", "cau_en": "Check the roast date, not the best-before date.",
+             "share": 0.40, "interests": ["coffee"]},
+            {"ar": "قطّارة قهوة يدوية صغيرة", "en": "A small pour-over dripper",
+             "why_ar": "لأنها بتخلي تحضير القهوة طقس يومي بسيط، وبتدّي طعم أوضح من الماكينة العادية.",
+             "why_en": "It turns brewing into a small daily ritual and gives a cleaner cup than a regular machine.",
+             "var_ar": "سيراميك أو زجاج، مقاس لفنجان أو اتنين.", "var_en": "Ceramic or glass, sized for one or two cups.",
+             "cau_ar": "محتاجة فلتر ورقي، فلو مش بيستخدمه هات معاها علبة فلاتر.",
+             "cau_en": "It needs paper filters, so add a box if they do not have any.",
+             "share": 0.50, "interests": ["coffee"]},
+            {"ar": "كوب حراري للقهوة", "en": "An insulated coffee tumbler",
+             "why_ar": "لأنه بيشرب قهوة بره البيت كتير، والكوب ده بيحافظ على السخونة في الطريق.",
+             "why_en": "They drink coffee out of the house a lot, and this keeps it hot on the way.",
+             "var_ar": "ستانلس ستيل بغطاء محكم، ٣٥٠ مل.", "var_en": "Stainless steel with a tight lid, 350 ml.",
+             "cau_ar": "اتأكد إنه مناسب لغسالة الأطباق وبيحتفظ بالحرارة أكتر من ساعتين.",
+             "cau_en": "Check it is dishwasher-safe and holds heat for more than two hours.",
+             "share": 0.60, "interests": ["coffee"]},
+        ],
+        "mid": [
+            {"ar": "مطحنة قهوة يدوية", "en": "A hand coffee grinder",
+             "why_ar": "لأنها الخطوة اللي بتفرق فعلًا في الطعم، وأي حد بيحب القهوة بيحس بالفرق من أول مرة.",
+             "why_en": "Grinding is the step that actually changes the taste, and anyone who loves coffee notices it immediately.",
+             "var_ar": "مطحنة ستانلس بدرجات تحكم، مش كهرباء.", "var_en": "A stainless hand grinder with adjustable settings, not electric.",
+             "cau_ar": "المطاحن الرخيصة بتطلع تفاوت في الحجم، فاختار واحدة بتقييمات حقيقية.",
+             "cau_en": "Cheap grinders give an uneven grind, so pick one with real reviews.",
+             "share": 0.55, "interests": ["coffee"]},
+            {"ar": "سِت تحضير قهوة مختصة", "en": "A specialty coffee brewing kit",
+             "why_ar": "لأنه بيجمع القطّارة والفلتر والكوب في حاجة واحدة، فبتديله هواية مش غرض.",
+             "why_en": "It bundles the dripper, filters and a cup, so it gives them a hobby rather than an object.",
+             "var_ar": "سيراميك مع فلتر ورقي وكوب زجاجي.", "var_en": "Ceramic with paper filters and a glass cup.",
+             "cau_ar": "اتأكد إن القطع كلها من نفس المقاس.", "cau_en": "Make sure all the pieces match in size.",
+             "share": 0.75, "interests": ["coffee"]},
+            {"ar": "اشتراك بُن لثلاث شهور", "en": "A three-month bean subscription",
+             "why_ar": "لأنه بيوصل كل شهر، فالهدية بتفضل موجودة بعد المناسبة بشهور.",
+             "why_en": "It arrives every month, so the gift keeps showing up long after the occasion.",
+             "var_ar": "تحميص متوسط، ٢٥٠ جرام شهريًا.", "var_en": "A medium roast, 250 g a month.",
+             "cau_ar": "اتأكد إنه يقدر يوقف الاشتراك أو يغيّر النوع.",
+             "cau_en": "Check they can pause it or change the roast.",
+             "share": 0.85, "interests": ["coffee"]},
+        ],
+        "large": [
+            {"ar": "ماكينة إسبريسو منزلية", "en": "A home espresso machine",
+             "why_ar": "لأنها بتخليه يعمل قهوته بنفسه كل يوم، وده اللي بيفرق عند حد بيحب القهوة فعلًا.",
+             "why_en": "It lets them make their own coffee daily, which is what matters to someone who really loves it.",
+             "var_ar": "مضخة حقيقية وذراع بخار، مش كبسولات.", "var_en": "A real pump and steam wand, not capsules.",
+             "cau_ar": "الماركة بتفرق جدًا في السعر والخدمة، فالسعر يختلف حسب الماركة.",
+             "cau_en": "Brand changes the price and service a lot, so the price varies by brand.",
+             "share": 0.70, "interests": ["coffee"]},
+            {"ar": "دورة تحضير قهوة مع محمّص محلي", "en": "A brewing workshop with a local roaster",
+             "why_ar": "لأنها تجربة بيتعلم فيها حاجة جديدة عن هوايته، وبتفضل ذكرى مش غرض.",
+             "why_en": "It is an experience that teaches something new about their hobby and stays a memory, not an object.",
+             "var_ar": "جلسة يوم واحد، مواد مشمولة.", "var_en": "A single-day session with materials included.",
+             "cau_ar": "اتأكد إن الموعد مش في وقت سفر أو شغل.", "cau_en": "Make sure the date is not during work or travel.",
+             "share": 0.45, "interests": ["coffee"]},
+            {"ar": "طاحونة قهوة كهربائية", "en": "An electric burr grinder",
+             "why_ar": "لأنها بتوفر الوقت وبتحافظ على الطحنة متساوية، ودي الحاجة اللي بتفرق في كل فنجان.",
+             "why_en": "It saves time and keeps the grind even, which shows in every cup.",
+             "var_ar": "شفرات مسطحة ودرجات تحكم واضحة.", "var_en": "Flat burrs with clear settings.",
+             "cau_ar": "اتأكد من توفر قطع الغيار والضمان المحلي.", "cau_en": "Check spare parts and local warranty.",
+             "share": 0.55, "interests": ["coffee"]},
+        ],
+    },
+}
+
+
+def _tag_catalogue() -> None:
+    for band_items in CATALOGUE.values():
+        for row in band_items:
+            blob = (str(row.get("ar", "")) + " " + str(row.get("en", ""))).lower()
+            tags = [k for k, words in INTEREST_WORDS.items() if any(w in blob for w in words)]
+            if tags and not row.get("interests"):
+                row["interests"] = tags
+
+
+_tag_catalogue()
+
 def order_items(band: str, text: str) -> list[dict[str, Any]]:
-    items = CATALOGUE[band][:5]
+    """Five ideas for the band, at least three matching the stated interest."""
+    base = CATALOGUE[band]
     interests = _interests(text)
     if not interests:
-        return items
-    ranked = sorted(items, key=lambda r: -_score(r, interests))
-    return ranked
-
+        return base[:5]
+    picked: list[dict[str, Any]] = []
+    for interest in interests:
+        for row in INTEREST_EXTRAS.get(interest, {}).get(band, []):
+            if row not in picked:
+                picked.append(row)
+        for row in base:
+            if interest in row.get("interests", ()) and row not in picked:
+                picked.append(row)
+    for row in base:
+        if len(picked) >= 5:
+            break
+        if row not in picked:
+            picked.append(row)
+    return picked[:5]
 
 def build_ideas(amount: float, currency: str, band: str, ar: bool, text: str = "") -> list[str]:
     """Five ideas, each with a person-linked reason, the best version, and a caution."""
