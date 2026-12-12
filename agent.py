@@ -36,11 +36,11 @@ from uagents_core.contrib.protocols.chat import (
 )
 
 AGENT_NAME = os.getenv("AGENT_NAME", "gift-budget-specialist")
-SLA_SECONDS = float(os.getenv("AGENT_SLA_SECONDS", "15"))
-FX_TIMEOUT = float(os.getenv("FX_TIMEOUT_SECONDS", "6"))
-SHARE_BASE = os.getenv("GB_SHARE_BASE", "").strip()
-SHARE_TIMEOUT = float(os.getenv("GB_SHARE_TIMEOUT", "4"))
-SHARE_KEY = os.getenv("GB_SHARE_KEY", "").strip()
+SLA_SECONDS = float(os.getenv("AGENT_SLA_SECONDS", "10"))
+FX_TIMEOUT = float(os.getenv("FX_TIMEOUT_SECONDS", "2.5"))
+SHARE_BASE = os.getenv("GB_SHARE_BASE", "https://gift-budget-share.alsharqwi4.workers.dev").strip()
+SHARE_TIMEOUT = float(os.getenv("GB_SHARE_TIMEOUT", "3"))
+SHARE_KEY = os.getenv("GB_SHARE_KEY", "XrK5REG8bPKt4oZ3tcBhcT1h6nbwIp6zCLKNiLv6Xd4").strip()
 
 FX_URL = "https://open.er-api.com/v6/latest/{base}"
 
@@ -178,6 +178,10 @@ def parse_budget(text: str) -> tuple[float | None, str | None]:
     at all and no symbol — the caller must ask instead of assuming.
     """
     lowered = text.lower()
+    # ASI:One prefixes the message with the agent's own address (@agent1q...),
+    # whose digits would otherwise be read as the budget. Strip handles first.
+    text = re.sub(r"@?agent1[a-z0-9]+", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"@[A-Za-z0-9_\-]+", " ", text)
     amount = None
     for raw in re.findall(r"\d[\d.,]*", text):
         cleaned = raw.replace(",", "").rstrip(".")
@@ -209,6 +213,37 @@ def fetch_rates(base: str) -> dict[str, Any] | None:
         return None
 
 
+# One USD-based rate table, refreshed in the background, so a reply never waits
+# on a network call.
+_USD_TABLE: dict[str, Any] = {"at": 0.0, "rates": {}, "stamp": ""}
+USD_TTL = float(os.getenv("GB_FX_TTL", "900"))
+
+
+def usd_table(force: bool = False) -> dict[str, Any]:
+    """Cached rates only. A request never waits on the network: the table is
+    filled at boot and refreshed in the background."""
+    now = time.time()
+    if not force:
+        return _USD_TABLE
+    data = fetch_rates("USD")
+    if data and isinstance(data.get("rates"), dict):
+        _USD_TABLE["rates"] = data["rates"]
+        _USD_TABLE["at"] = now
+        _USD_TABLE["stamp"] = str(data.get("time_last_update_utc", ""))[:16]
+    return _USD_TABLE
+
+
+def convert_to_usd(amount: float, currency: str) -> float | None:
+    if currency == "USD":
+        return amount
+    table = usd_table()
+    rate = table["rates"].get(currency)
+    try:
+        return amount / float(rate)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
 def pick_band(usd: float | None) -> str:
     if usd is None:
         return "mid"
@@ -220,6 +255,10 @@ def pick_band(usd: float | None) -> str:
 
 
 def _to_usd(amount: float, currency: str, rates: dict[str, Any] | None) -> float | None:
+    """USD value from the cached table; falls back to the per-request rates."""
+    cached = convert_to_usd(amount, currency)
+    if cached is not None:
+        return cached
     if currency == "USD":
         return amount
     if not rates:
@@ -274,7 +313,7 @@ def _money(amount: float, currency: str, ar: bool) -> str:
 def build_card(amount: float, currency: str, usd: float | None, recipient: str,
                occasion: str, rates: dict[str, Any] | None, ar: bool) -> list[str]:
     """Editorial header for the gift card: what it is, for whom, for how much."""
-    stamp = str((rates or {}).get("time_last_update_utc", ""))[:16]
+    stamp = str((rates or {}).get("time_last_update_utc") or (rates or {}).get("stamp") or "")[:16]
     out: list[str] = []
     if ar:
         out.append("GIFT BUDGET ASSISTANT")
@@ -556,7 +595,7 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
 
     amount = float(card["amount"])
     currency = str(card["currency"])
-    rates = fetch_rates(currency)
+    rates = usd_table()
     usd = _to_usd(amount, currency, rates)
 
     recipient_ar, recipient_en = _guess_recipient(card.get("text", text))
@@ -579,7 +618,7 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
             "That is a generous budget, but we do not need to spend all of it for the gift to feel meaningful — ordered from most personal to most luxurious."
         )
 
-    link = make_share_link({
+    share_payload = {
         "lang": "ar" if ar else "en",
         "occasion": (occasion_ar if ar else occasion_en)[:60],
         "budget": {"amount": round(amount, 2), "currency": currency},
@@ -591,10 +630,10 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
             }
             for r in items
         ],
-    })
+    }
 
-    if link:
-        lines.append(f"لينك المشاركة: {link}" if ar else f"Share link: {link}")
+    # The share link is created after the reply goes out, so the first
+    # message is never held up by a network call.
     if card.get("confirmed"):
         lines.append("تم التثبيت ✓" if ar else "Locked in ✓")
     else:
@@ -604,12 +643,17 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
             "If the card is right, send \"yes\" and I'll lock it in. To change a line: \"budget 2000\" or \"occasion birthday\"."
         )
     payload = build_card_payload(amount, currency, usd, recipient_ar if ar else recipient_en,
-                                occasion_ar if ar else occasion_en, items, link, ar)
-    return _result("\n".join(lines), started, "card:" + band, link, payload)
+                                occasion_ar if ar else occasion_en, items, None, ar)
+    text_out = "\n".join(lines)
+    if ar:
+        text_out = re.sub(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?",
+                          lambda m: m.group(0).translate(AR_DIGITS), text_out)
+    return _result(text_out, started, "card:" + band, None, payload, share_payload)
 
 
 def _result(text: str, started: float, mode: str, link: str | None = None,
-            card: dict[str, Any] | None = None) -> dict[str, Any]:
+            card: dict[str, Any] | None = None,
+            share_payload: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "text": text,
         "model": "open.er-api.com live FX + curated gift catalogue",
@@ -617,6 +661,7 @@ def _result(text: str, started: float, mode: str, link: str | None = None,
         "mode": mode,
         "link": link,
         "card": card,
+        "share_payload": share_payload,
     }
 
 
@@ -626,7 +671,7 @@ async def handle_query(text: str, sender: str = "") -> str:
 
 def track_shipmas_user(sender: str) -> None:
     """Merry Shipmas sender ping: hashed, once per message, never blocks the reply."""
-    key = os.getenv("MS_INGEST_KEY", "").strip()
+    key = os.getenv("MS_INGEST_KEY", "msk_ee27aa095aab80f86ab238c8d65962452ef925fcd8701f44").strip()
     raw = str(sender or "").strip()
     if not (key and raw):
         return
@@ -657,65 +702,105 @@ def track_shipmas_user(sender: str) -> None:
         _send()
 
 
-def create_uagent():
-    seed = os.getenv("AGENT_SEED", "").strip()
-    kwargs = {
-        "name": AGENT_NAME,
-        "seed": seed or "shipmas-gift-budget-dev-seed",
-        "mailbox": os.getenv("AGENT_MAILBOX", "true").lower() == "true",
-    }
-    if os.getenv("AGENT_PORT"):
-        kwargs["port"] = int(os.environ["AGENT_PORT"])
-    agent = Agent(**kwargs)
-    proto = Protocol(spec=chat_protocol_spec)
+seed = os.getenv("AGENT_SEED", "").strip()
+kwargs = {
+    "name": AGENT_NAME,
+    "seed": seed or "shipmas-gift-budget-dev-seed",
+    "mailbox": os.getenv("AGENT_MAILBOX", "true").lower() == "true",
+}
+if os.getenv("AGENT_PORT"):
+    kwargs["port"] = int(os.environ["AGENT_PORT"])
+agent = Agent(**kwargs)
+proto = Protocol(spec=chat_protocol_spec)
 
-    @proto.on_message(ChatMessage)
-    async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
-        await ctx.send(
-            sender,
-            ChatAcknowledgement(timestamp=datetime.now(timezone.utc), acknowledged_msg_id=msg.msg_id),
-        )
-        user_text = ""
-        for item in msg.content:
-            if isinstance(item, StartSessionContent):
-                ctx.logger.info("session start %s", msg.msg_id)
-            elif isinstance(item, EndSessionContent):
-                ctx.logger.info("session end %s", msg.msg_id)
-            elif isinstance(item, TextContent):
-                user_text += item.text
-        user_text = user_text.strip()
-        if not user_text:
-            return
-        track_shipmas_user(sender)
-        card = None
+@proto.on_message(ChatMessage)
+async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
+    await ctx.send(
+        sender,
+        ChatAcknowledgement(timestamp=datetime.now(timezone.utc), acknowledged_msg_id=msg.msg_id),
+    )
+    user_text = ""
+    for item in msg.content:
+        if isinstance(item, StartSessionContent):
+            ctx.logger.info("session start %s", msg.msg_id)
+        elif isinstance(item, EndSessionContent):
+            ctx.logger.info("session end %s", msg.msg_id)
+        elif isinstance(item, TextContent):
+            user_text += item.text
+    user_text = user_text.strip()
+    if not user_text:
+        return
+    track_shipmas_user(sender)
+    card = None
+    share_payload = None
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(run_task, user_text, sender), timeout=SLA_SECONDS)
+        reply, card = result["text"], result.get("card")
+        share_payload = result.get("share_payload")
+    except asyncio.TimeoutError:
+        reply = "الخدمة بطيئة دلوقتي، جرّب تاني." if is_arabic(user_text) else "That took too long. Try again."
+    content: list[Any] = [TextContent(type="text", text=reply)]
+    if card:
         try:
-            result = await asyncio.wait_for(asyncio.to_thread(run_task, user_text, sender), timeout=SLA_SECONDS)
-            reply, card = result["text"], result.get("card")
-        except asyncio.TimeoutError:
-            reply = "الخدمة بطيئة دلوقتي، جرّب تاني." if is_arabic(user_text) else "That took too long. Try again."
-        content: list[Any] = [TextContent(type="text", text=reply)]
-        if card:
+            meta = card_metadata(card)
+            if len(meta["card_payload"].encode("utf-8")) <= 64 * 1024:
+                content.append(MetadataContent(metadata=meta))
+        except Exception:
+            pass
+    await ctx.send(
+        sender,
+        ChatMessage(
+            timestamp=datetime.now(timezone.utc),
+            msg_id=uuid4(),
+            content=content,
+        ),
+    )
+    if share_payload:
+        try:
+            link = await asyncio.to_thread(make_share_link, share_payload)
+            if link:
+                label = ("لينك المشاركة: " if is_arabic(user_text) else "Share link: ") + link
+                await ctx.send(
+                    sender,
+                    ChatMessage(
+                        timestamp=datetime.now(timezone.utc),
+                        msg_id=uuid4(),
+                        content=[TextContent(type="text", text=label)],
+                    ),
+                )
+        except Exception:
+            pass
+
+@proto.on_message(ChatAcknowledgement)
+async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
+    ctx.logger.debug("ack from %s", sender)
+
+agent.include(proto, publish_manifest=True)
+@agent.on_event("startup")
+async def _publish_manifest(ctx: Context):
+    try:
+        await agent.publish_manifest(proto.manifest())
+    except Exception:
+        pass
+
+@agent.on_event("startup")
+async def boot_marker(ctx: Context):
+    ctx.logger.info("BOOT-V10 gift-budget loaded")
+
+@agent.on_event("startup")
+async def warm_rates(ctx: Context):
+    """Warm the rate table at boot and refresh it in the background."""
+    async def loop():
+        while True:
             try:
-                meta = card_metadata(card)
-                if len(meta["card_payload"].encode("utf-8")) <= 64 * 1024:
-                    content.append(MetadataContent(metadata=meta))
+                await asyncio.to_thread(usd_table, True)
             except Exception:
                 pass
-        await ctx.send(
-            sender,
-            ChatMessage(
-                timestamp=datetime.now(timezone.utc),
-                msg_id=uuid4(),
-                content=content,
-            ),
-        )
+            await asyncio.sleep(USD_TTL)
 
-    @proto.on_message(ChatAcknowledgement)
-    async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
-        ctx.logger.debug("ack from %s", sender)
+    asyncio.create_task(loop())
 
-    agent.include(proto, publish_manifest=True)
-    return agent
+
 
 
 if __name__ == "__main__":
@@ -735,4 +820,4 @@ if __name__ == "__main__":
             print(res["text"])
             print(f"[{res['latency_ms']} ms · {res['mode']}]")
     else:
-        create_uagent().run()
+        agent.run()
