@@ -1,0 +1,723 @@
+"""
+Shipmas Specialist v3 — "Gift Budget" agent.
+
+One real job: take a gift budget in any currency, convert it live, and return a
+gift card (who / occasion / budget) plus five concrete gift ideas sized to that
+budget — each with a one-line reason, an estimated price and where to buy — in
+the language the person wrote in, with a shareable link.
+
+Built on the Merry Shipmas fetch-agent starter (Chat Protocol, immediate
+ChatAcknowledgement, hard SLA guard).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import re
+import time
+import urllib.request
+from datetime import datetime, timezone
+from typing import Any
+from uuid import uuid4
+
+from uagents import Agent, Context, Protocol
+from uagents_core.contrib.protocols.chat import (
+    ChatAcknowledgement,
+    ChatMessage,
+    EndSessionContent,
+    MetadataContent,
+    StartSessionContent,
+    TextContent,
+    chat_protocol_spec,
+)
+
+AGENT_NAME = os.getenv("AGENT_NAME", "gift-budget-specialist")
+SLA_SECONDS = float(os.getenv("AGENT_SLA_SECONDS", "15"))
+FX_TIMEOUT = float(os.getenv("FX_TIMEOUT_SECONDS", "6"))
+SHARE_BASE = os.getenv("GB_SHARE_BASE", "").strip()
+SHARE_TIMEOUT = float(os.getenv("GB_SHARE_TIMEOUT", "4"))
+SHARE_KEY = os.getenv("GB_SHARE_KEY", "").strip()
+
+FX_URL = "https://open.er-api.com/v6/latest/{base}"
+
+CURRENCY_WORDS = {
+    "EGP": ["egp", "جنيه", "جنية", "جنيهات", "مصري", "le "],
+    "USD": ["usd", "دولار", "$", "dollar"],
+    "EUR": ["eur", "يورو", "€", "euro"],
+    "GBP": ["gbp", "استرليني", "إسترليني", "£", "pound"],
+    "SAR": ["sar", "ريال سعودي", "سعودي"],
+    "AED": ["aed", "درهم"],
+    "KWD": ["kwd", "دينار كويتي"],
+    "QAR": ["qar", "ريال قطري"],
+    "TRY": ["try", "ليرة"],
+    "INR": ["inr", "روبية"],
+    "CAD": ["cad", "كندي"],
+    "AUD": ["aud", "أسترالي"],
+    "JPY": ["jpy", "ين"],
+}
+
+CURRENCY_MARK = {"EGP": "جنيه", "USD": "$", "EUR": "€", "GBP": "£", "SAR": "ريال", "AED": "درهم"}
+
+# Five ideas per budget band. Each entry: title_ar, title_en, why_ar, why_en,
+# where_ar, where_en, share_of_budget
+CATALOGUE: dict[str, list[dict[str, Any]]] = {
+    "small": [
+        {"ar": "كوب قهوة خزفي مصنوع بإيد", "en": "A handmade ceramic cup",
+         "why_ar": "لأنه بيحب القهوة فعلًا، فدي مش هدية شكلية؛ دي حاجة هيستخدمها كل يوم ويفتكرك مع أول فنجان.",
+         "why_en": "Because they genuinely love coffee, this will not feel decorative. They will use it every day and think of you with the first cup.",
+         "var_ar": "لون هادي وسعة متوسطة، من غير شعارات كبيرة.", "var_en": "A calm colour and medium size, without large logos.",
+         "cau_ar": "اتأكد إنه مناسب لغسالة الأطباق لو بيستخدمها.", "cau_en": "Check that it is dishwasher-safe if they use one.",
+         "share": 0.45},
+        {"ar": "فاصل كتاب معدني أنيق", "en": "An elegant metal bookmark",
+         "why_ar": "لأنه صغير وسعره داخل الميزانية، لكن شكله واختياره بيقولوا إنك فكرت فيه بجد.",
+         "why_en": "Because it is small and comfortably within budget, yet thoughtful enough to show you really considered them.",
+         "var_ar": "تصميم بسيط من غير عبارات جاهزة.", "var_en": "A simple design without ready-made slogans.",
+         "cau_ar": "الحواف الحادة ممكن تقطع الصفحات.", "cau_en": "Sharp edges can damage pages.",
+         "share": 0.20},
+        {"ar": "نبتة صغيرة في أصيص حلو", "en": "A small plant in a nice pot",
+         "why_ar": "لأنها حاجة عايشة هتفضل في الأوضة بعد المناسبة، وكل مرة يشوفها هتذكّره باليوم.",
+         "why_en": "Because it is something alive that stays in the room after the occasion, and it brings the day back every time they see it.",
+         "var_ar": "نبتة قليلة العناية زي الزاميوكولكاس أو بوتس.", "var_en": "A low-maintenance one, like a ZZ plant or pothos.",
+         "cau_ar": "لو عنده حيوانات، اتأكد إنها مش سامة.", "cau_en": "If they have pets, check that it is not toxic.",
+         "share": 0.35},
+        {"ar": "شوكولاتة حرفية بعلبة محترمة", "en": "Craft chocolate in a proper box",
+         "why_ar": "لأنها بتخلص بسرعة، بس اللحظة اللي بتتفتح فيها هي الهدية نفسها، ومش هتتحط في درج.",
+         "why_en": "Because it disappears fast, but the moment it gets opened is the gift, and it never ends up forgotten in a drawer.",
+         "var_ar": "نسبة كاكاو عالية وعلبة صغيرة أنيقة.", "var_en": "A high cocoa percentage in a small, neat box.",
+         "cau_ar": "لو بيحب الحلويات القوية، اختار ٧٠٪ أو أكتر.", "cau_en": "If they like intense sweets, go 70% or above.",
+         "share": 0.30},
+        {"ar": "سامبلر قهوة مختصة", "en": "A specialty coffee sampler",
+         "why_ar": "لأنه بيجرّب حاجات جديدة من غير ما يلتزم بكيس كبير، والهدية بتفضل تعطي طول أسبوع.",
+         "why_en": "Because it lets them try something new without committing to a big bag, and the gift keeps giving all week.",
+         "var_ar": "٣ أكياس صغيرة من محمصة واحدة، تحميص متوسط.", "var_en": "Three small bags from one roaster, medium roast.",
+         "cau_ar": "اسأل عن تاريخ التحميص قبل الشراء.", "cau_en": "Ask for the roast date before buying.",
+         "share": 0.50},
+    ],
+    "mid": [
+        {"ar": "إيربودز لاسلكية", "en": "Wireless earbuds",
+         "why_ar": "لأنها الحاجة اللي بيستخدمها كل يوم وأقل حاجة الناس بتشتريها لنفسها، فبتفضل معاه طول اليوم.",
+         "why_en": "Because it is the thing they use daily but rarely buy for themselves, so it stays with them all day.",
+         "var_ar": "موديل بميكروفون واضح للمكالمات، مش الأرخص.", "var_en": "A model with a clear mic for calls, not the cheapest one.",
+         "cau_ar": "اتأكد من المقاس اللي يناسب ودانه.", "cau_en": "Make sure the fit suits their ears.",
+         "share": 0.75},
+        {"ar": "كتاب هارد كوفر من اللي بيحبوه", "en": "A hardcover by an author they love",
+         "why_ar": "لأنه شخصي وبيفضل، واختيار كاتب هو بيحبه بيبان إنك عارف ذوقه مش بس المناسبة.",
+         "why_en": "Because it is personal and permanent, and picking an author they love shows you know their taste, not just the occasion.",
+         "var_ar": "طبعة أصلية بغلاف قوي، مش نسخة مصغرة.", "var_en": "An original edition with a strong cover, not an abridged copy.",
+         "cau_ar": "لو مكتبته كبيرة، اسأل حد قريب منه الأول.", "cau_en": "If their library is big, ask someone close to them first.",
+         "share": 0.25},
+        {"ar": "اشتراك تجربة قهوة مختصة لمرة واحدة", "en": "A one-off specialty coffee experience",
+         "why_ar": "لأنها تجربة مش غرض، فهتفضل ذكرى بعد المناسبة بدل ما تتحط في درج وتتنسي.",
+         "why_en": "Because it is an experience, not another object, so it becomes a memory instead of something forgotten in a drawer.",
+         "var_ar": "جلسة تذوق أو تحضير، مش محاضرة نظرية.", "var_en": "A tasting or brewing session, not a theoretical lecture.",
+         "cau_ar": "اختار موعدًا مرنًا يقدر يغيّره.", "cau_en": "Choose a flexible date they can change.",
+         "share": 0.60},
+        {"ar": "زيت زيتون حلو مع زجاجة تتحفظ", "en": "Good olive oil in a bottle worth keeping",
+         "why_ar": "لأنها هدية مطبخ بتستخدم وتخلص، فمش هتتكدس على الرف وبتفكّرك مع كل أكلة.",
+         "why_en": "Because it is a kitchen gift that gets used up, so it never clutters a shelf and it brings you up with every meal.",
+         "var_ar": "زجاجة داكنة ٥٠٠ مل، حموضة أقل من ٠.٥٪.", "var_en": "A 500 ml dark bottle, acidity under 0.5%.",
+         "cau_ar": "لو بيشتري زيت بلده دايمًا، جرّب نوع مختلف تمامًا.", "cau_en": "If they always buy their local oil, pick a completely different one.",
+         "share": 0.30},
+        {"ar": "شال أو سكارف من قماش محترم", "en": "A scarf in a fabric that lasts",
+         "why_ar": "لأنه بيتلبس طول الشتا ومش محتاج تعرف مقاس، فقليل المخاطرة وكثير الاستخدام.",
+         "why_en": "Because it is worn all winter and needs no size, so it is low risk and high use.",
+         "var_ar": "صوف أو كشمير مخلوط، لون محايد.", "var_en": "Wool or a cashmere blend, in a neutral colour.",
+         "cau_ar": "اتأكد إنه مبيلبسش صوف خشن عادة.", "cau_en": "Check that they are fine with wool.",
+         "share": 0.50},
+    ],
+    "large": [
+        {"ar": "ساعة ذكية أو باند رياضي", "en": "A smartwatch or fitness band",
+         "why_ar": "لأنها في المدى اللي بيفضل حاسس إنه هدية حقيقية، وبتتلبس فعلاً فبتفضل معاه طول اليوم.",
+         "why_en": "Because it sits in the range where it still feels like a real gift, and it gets worn, so it stays with them all day.",
+         "var_ar": "موديل ببطارية أسبوع، مش الأغلى.", "var_en": "A model with a week of battery, not the priciest.",
+         "cau_ar": "اتأكد إنه بيفضل ساعة عادية قبل ما تشتري.", "cau_en": "Make sure they like wearing a watch at all.",
+         "share": 0.70},
+        {"ar": "شنطة سفر ويكند", "en": "A weekend travel bag",
+         "why_ar": "لأنها عملية وبتعيش سنين، وبتبان مدروسة من غير مخاطرة في الذوق.",
+         "why_en": "Because it is practical, lasts years, and looks considered without a taste risk.",
+         "var_ar": "قماش سميك أو جلد طبيعي، بسحّاب معدني.", "var_en": "Heavy canvas or real leather, with a metal zip.",
+         "cau_ar": "اتأكد إن مقاسها مناسب لطيران الكابينة.", "cau_en": "Check it fits cabin size if they fly.",
+         "share": 0.55},
+        {"ar": "سماعات رأس بإلغاء ضوضاء", "en": "Noise-cancelling headphones",
+         "why_ar": "لأنها بتغيّر يومه كله في الشغل أو الطريق، والفرق بيتحس في أول دقيقة.",
+         "why_en": "Because it changes their whole day on a commute or at work, and the difference is felt in the first minute.",
+         "var_ar": "موديل فوق الأذن بإلغاء ضوضاء متوسط السعر.", "var_en": "An over-ear model with mid-range ANC.",
+         "cau_ar": "لو بيستخدم النظارة دايمًا، جرّب وزنها الأول.", "cau_en": "If they wear glasses, check the clamp first.",
+         "share": 0.80},
+        {"ar": "عشاء هيفتكروه", "en": "A dinner they will remember",
+         "why_ar": "لأنها تجربة مش غرض، وبتناسب أي سقف ميزانية تقريبًا، والذكرى بتفضل أطول من أي حاجة بتتعلق.",
+         "why_en": "Because it is an experience, not an object, it fits almost any ceiling, and the memory outlasts anything you hang on a wall.",
+         "var_ar": "مطعم صغير بموعد مضمون، مش قائمة طويلة.", "var_en": "A small restaurant with a confirmed booking, not a long menu.",
+         "cau_ar": "اتأكد من أي حساسية أكل قبل الحجز.", "cau_en": "Check for food allergies before booking.",
+         "share": 0.55},
+        {"ar": "ورشة أو تجربة مختارة بعناية", "en": "A workshop or class picked carefully",
+         "why_ar": "لأنها مرتبطة بهوايته من غير ما تكون متوقعة، فهتوصله إنك ملاحظ ذوقه مش بس عارف المناسبة.",
+         "why_en": "Because it matches their hobby without being predictable, it shows you notice their taste, not just the occasion.",
+         "var_ar": "ورشة يوم واحد، مواد مشمولة.", "var_en": "A single-day workshop with materials included.",
+         "cau_ar": "اتأكد إن الموعد مش في وقت سفر أو شغل.", "cau_en": "Make sure the date is not during work or travel.",
+         "share": 0.60},
+    ],
+}
+
+BANDS = {"small": 20.0, "mid": 70.0}
+CONFIRM_WORDS = ["تمام", "اوك", "أوك", "اوكي", "ماشي", "يلا", "ok", "okay", "yes", "sure", "confirm", "perfect"]
+
+
+def is_arabic(text: str) -> bool:
+    return bool(re.search(r"[\u0600-\u06FF]", text))
+
+
+def parse_budget(text: str) -> tuple[float | None, str | None]:
+    """Pull an amount and a currency code out of free text.
+
+    Returns (amount, currency). currency is None when the text names no currency
+    at all and no symbol — the caller must ask instead of assuming.
+    """
+    lowered = text.lower()
+    amount = None
+    for raw in re.findall(r"\d[\d.,]*", text):
+        cleaned = raw.replace(",", "").rstrip(".")
+        try:
+            amount = float(cleaned)
+            break
+        except ValueError:
+            continue
+    currency = None
+    for code, words in CURRENCY_WORDS.items():
+        if any(w in lowered for w in words):
+            currency = code
+            break
+    return amount, currency
+
+
+def fetch_rates(base: str) -> dict[str, Any] | None:
+    """Live FX rates. Free, no API key. Returns None on any failure."""
+    try:
+        req = urllib.request.Request(
+            FX_URL.format(base=base), headers={"User-Agent": "shipmas-specialist/3.0"}
+        )
+        with urllib.request.urlopen(req, timeout=FX_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("result") != "success":
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def pick_band(usd: float | None) -> str:
+    if usd is None:
+        return "mid"
+    if usd <= BANDS["small"]:
+        return "small"
+    if usd <= BANDS["mid"]:
+        return "mid"
+    return "large"
+
+
+def _to_usd(amount: float, currency: str, rates: dict[str, Any] | None) -> float | None:
+    if currency == "USD":
+        return amount
+    if not rates:
+        return None
+    try:
+        return amount * float(rates["rates"]["USD"])
+    except Exception:
+        return None
+
+
+def _guess_recipient(text: str) -> tuple[str, str]:
+    lowered = text.lower()
+    if any(w in lowered for w in ["قهوة", "coffee", "كافيين"]):
+        return "حد بيحب القهوة", "someone who loves coffee"
+    if any(w in lowered for w in ["قراية", "كتاب", "book", "reading"]):
+        return "حد بيحب القراية", "someone who reads"
+    if any(w in lowered for w in ["مطبخ", "طبخ", "cook", "kitchen"]):
+        return "حد بيحب المطبخ", "someone who cooks"
+    if any(w in lowered for w in ["رياضة", "جيم", "gym", "sport"]):
+        return "حد بيهتم بالرياضة", "someone into fitness"
+    if any(w in lowered for w in ["ماما", "أمي", "mum", "mom", "mother"]):
+        return "ماما", "mum"
+    if any(w in lowered for w in ["بابا", "أبويا", "dad", "father"]):
+        return "بابا", "dad"
+    return "حد قريب منك", "someone close to you"
+
+
+def _guess_occasion(text: str) -> tuple[str, str]:
+    lowered = text.lower()
+    if any(w in lowered for w in ["عيد ميلاد", "birthday", "بِيرثداي"]):
+        return "عيد ميلاد", "birthday"
+    if any(w in lowered for w in ["جواز", "فرح", "wedding"]):
+        return "فرح", "wedding"
+    if any(w in lowered for w in ["كريسماس", "christmas", "عيد"]):
+        return "كريسماس", "Christmas"
+    if any(w in lowered for w in ["تخرج", "graduation"]):
+        return "تخرج", "graduation"
+    if any(w in lowered for w in ["بيبي", "مولود", "newborn", "baby"]):
+        return "مولود جديد", "a new baby"
+    return "مناسبة عادية", "no particular occasion"
+
+
+def _money(amount: float, currency: str, ar: bool) -> str:
+    mark = CURRENCY_MARK.get(currency)
+    if ar and mark and len(mark) > 1:
+        return f"{amount:,.0f} {mark}"
+    if mark and len(mark) == 1:
+        return f"{mark}{amount:,.0f}"
+    return f"{amount:,.0f} {currency}"
+
+
+def build_card(amount: float, currency: str, usd: float | None, recipient: str,
+               occasion: str, rates: dict[str, Any] | None, ar: bool) -> list[str]:
+    """Editorial header for the gift card: what it is, for whom, for how much."""
+    stamp = str((rates or {}).get("time_last_update_utc", ""))[:16]
+    out: list[str] = []
+    if ar:
+        out.append("GIFT BUDGET ASSISTANT")
+        out.append("٥ أفكار هدية")
+        occ = "من غير مناسبة محددة" if occasion == "مناسبة عادية" else occasion
+        out.append(f"لمناسبة {occ} · ميزانية {_money(amount, currency, True)}")
+        if usd is not None and currency != "USD":
+            out.append(f"≈ ${usd:,.2f}" + (f" بسعر الصرف الحي، {stamp}" if stamp else ""))
+        out.append(f"الشخص: {recipient}")
+    else:
+        out.append("GIFT BUDGET ASSISTANT")
+        out.append("5 Gift Ideas")
+        occ_en = "no particular occasion" if occasion == "no particular occasion" else occasion
+        out.append(f"For {occ_en} · Budget {_money(amount, currency, False)}")
+        if usd is not None and currency != "USD":
+            out.append(f"≈ ${usd:,.2f}" + (f" at the live rate, {stamp}" if stamp else ""))
+        out.append(f"For: {recipient}")
+    out.append("────────────────────")
+    return out
+
+
+INTEREST_WORDS = {
+    "coffee": ["قهوة", "coffee", "كافيين", "espresso", "فنجان"],
+    "books": ["كتاب", "قراية", "book", "reading", "رواية"],
+    "kitchen": ["مطبخ", "طبخ", "cook", "kitchen", "أكل"],
+    "fitness": ["رياضة", "جيم", "gym", "sport", "تمرين"],
+    "travel": ["سفر", "travel", "trip", "رحلات"],
+}
+
+
+def _interests(text: str) -> list[str]:
+    lowered = text.lower()
+    return [k for k, words in INTEREST_WORDS.items() if any(w in lowered for w in words)]
+
+
+def _score(row: dict[str, Any], interests: list[str]) -> int:
+    blob = " ".join(str(row.get(k, "")) for k in ("ar", "en", "why_ar", "why_en", "var_ar", "var_en")).lower()
+    hits = 0
+    for interest in interests:
+        for w in INTEREST_WORDS[interest]:
+            if w in blob:
+                hits += 1
+    return hits
+
+
+def order_items(band: str, text: str) -> list[dict[str, Any]]:
+    items = CATALOGUE[band][:5]
+    interests = _interests(text)
+    if not interests:
+        return items
+    ranked = sorted(items, key=lambda r: -_score(r, interests))
+    return ranked
+
+
+def build_ideas(amount: float, currency: str, band: str, ar: bool, text: str = "") -> list[str]:
+    """Five ideas, each with a person-linked reason, the best version, and a caution."""
+    out: list[str] = []
+    items = order_items(band, text)
+    for i, row in enumerate(items, 1):
+        price = amount * row["share"]
+        if ar:
+            out.append(f"{i}. {row['ar']} — حوالي {_money(price, currency, True)}")
+            out.append(f"   ليه دي مناسبة؟ {row['why_ar']}")
+            out.append(f"   أحسن نسخة منها: {row['var_ar']}")
+            out.append(f"   خلي بالك: {row['cau_ar']}")
+        else:
+            out.append(f"{i}. {row['en']} — about {_money(price, currency, False)}")
+            out.append(f"   Why this works: {row['why_en']}")
+            out.append(f"   Best version to buy: {row['var_en']}")
+            out.append(f"   Watch out for: {row['cau_en']}")
+        out.append("   ────────────────────")
+    return out[:-1]
+
+
+def _open_lines(amount: float, currency: str, recipient: str, occasion: str, ar: bool) -> list[str]:
+    if ar:
+        occ_ar = "من غير مناسبة محددة" if occasion == "مناسبة عادية" else occasion
+        return [
+            "تمام، فهمت عليك.",
+            f"بناءً على {recipient}، وميزانية {_money(amount, currency, True)}، ومناسبة {occ_ar}، "
+            "دي ٥ أفكار هدايا تستاهل تفكر فيها:",
+            "",
+        ]
+    occ_en = "no particular occasion" if occasion == "no particular occasion" else occasion
+    return [
+        "Got it.",
+        f"Based on {recipient}, a budget of {_money(amount, currency, False)}, and the occasion — {occ_en} — "
+        "here are 5 gift ideas worth considering:",
+        "",
+    ]
+
+
+def _close_lines(items: list[dict[str, Any]], amount: float, currency: str, ar: bool) -> list[str]:
+    if ar:
+        return [
+            "",
+            f"اختياري الأول لو عايز هدية آمنة ومضمونة: {items[0]['ar']}.",
+            f"ولو عايز مفاجأة أجرأ شوية: {items[2]['ar']}.",
+            "شارك القائمة دي مع حد يعرف الشخص كويس، وخليه يختار معاك قبل ما تشتري.",
+            "الأسعار تقريبية، اتأكد قبل الشراء.",
+        ]
+    return [
+        "",
+        f"My first pick for a safe, reliable gift: {items[0]['en']}.",
+        f"For something bolder: {items[2]['en']}.",
+        "Share this list with someone who knows them well and choose together before you buy.",
+        "Prices are approximate. Check before buying.",
+    ]
+
+
+def make_share_link(payload: dict[str, Any]) -> str | None:
+    """POST the card to the share service (contract v1) and return its public URL."""
+    if not SHARE_BASE:
+        return None
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            SHARE_BASE.rstrip("/") + "/api/share",
+            data=body,
+            headers={"Content-Type": "application/json", "X-Share-Key": SHARE_KEY},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=SHARE_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        url = str(data.get("url") or "").strip()
+        if url.startswith("http"):
+            return url
+        card_id = str(data.get("id") or "").strip()
+        return (SHARE_BASE.rstrip("/") + "/s/" + card_id) if card_id else None
+    except Exception:
+        return None
+
+
+
+def build_card_payload(amount: float, currency: str, usd: float | None, recipient: str,
+                       occasion: str, items: list[dict[str, Any]], link: str | None,
+                       ar: bool) -> dict[str, Any]:
+    """Custom interactive card: editorial header, five ideas, share button."""
+    occ = ("من غير مناسبة محددة" if occasion == "مناسبة عادية" else occasion) if ar else occasion
+    header = "٥ أفكار هدية" if ar else "5 Gift Ideas"
+    sub = (f"لمناسبة {occ} · ميزانية {_money(amount, currency, True)}" if ar
+           else f"For {occ} · Budget {_money(amount, currency, False)}")
+    if usd is not None and currency != "USD":
+        sub += f" · ≈ ${usd:,.2f}"
+
+    blocks: list[dict[str, Any]] = [
+        {"type": "heading", "value": header, "level": 1},
+        {"type": "text", "value": sub, "style": "muted"},
+        {"type": "text", "value": (f"الشخص: {recipient}" if ar else f"For: {recipient}"), "style": "body"},
+        {"type": "divider"},
+    ]
+
+    for i, row in enumerate(items, 1):
+        price = amount * row["share"]
+        title = f"{i}. {row['ar'] if ar else row['en']}"
+        badges = []
+        if i == 1:
+            badges = [{"type": "badge", "label": "اختياري الأول" if ar else "Top pick", "variant": "success"}]
+        elif i == 3:
+            badges = [{"type": "badge", "label": "مفاجأة أجرأ" if ar else "Bolder pick", "variant": "info"}]
+        blocks.append({
+            "type": "group",
+            "direction": "column",
+            "gap": 1,
+            "children": [
+                {"type": "group", "direction": "row", "gap": 2, "children": [
+                    {"type": "text", "value": title, "style": "emphasis"},
+                    {"type": "text", "value": _money(price, currency, ar), "style": "body"},
+                ]},
+                {"type": "text", "value": row["why_ar"] if ar else row["why_en"], "style": "body"},
+                {"type": "text", "value": (f"أحسن نسخة منها: {row['var_ar']}" if ar else f"Best version: {row['var_en']}"), "style": "muted"},
+                {"type": "text", "value": (f"خلي بالك: {row['cau_ar']}" if ar else f"Watch out for: {row['cau_en']}"), "style": "muted"},
+            ],
+        })
+        if badges:
+            blocks[-1]["children"] = badges + blocks[-1]["children"]
+        if i < len(items):
+            blocks.append({"type": "divider"})
+
+    footer = ("الأسعار تقريبية، اتأكد قبل الشراء." if ar else "Prices are approximate. Check before buying.")
+    blocks.append({"type": "divider"})
+    blocks.append({"type": "text", "value": footer, "style": "muted"})
+    if link:
+        blocks.append({
+            "type": "button",
+            "label": "مشاركة القائمة" if ar else "Share this list",
+            "primary": True,
+            "action": {"redirect": link},
+        })
+
+    return {"root": {"type": "section", "children": blocks}}
+
+
+def card_metadata(payload: dict[str, Any]) -> dict[str, str]:
+    """Wire metadata for one card block. Every value must be a string."""
+    return {
+        "card_protocol_version": "1",
+        "requires_card_interaction": "true",
+        "card_kind": "custom",
+        "card_payload": json.dumps(payload, ensure_ascii=False),
+        "preferred_drawer_width_px": "540",
+    }
+
+
+def parse_selection(text: str) -> dict[str, Any] | None:
+    """Card selections arrive as JSON on direct @mention, or as prose when planned."""
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else None
+    except (ValueError, TypeError):
+        return None
+
+
+PENDING: dict[str, dict[str, Any]] = {}
+
+
+def _ask(ar: bool, kind: str) -> str:
+    if kind == "no_amount":
+        return ("محتاج رقم الميزانية عشان أظبط الأفكار — مش هخمّن. مثال: «هدية بـ ١٥٠٠ جنيه لحد بيحب القهوة»."
+                if ar else
+                "I need a budget number to size the ideas, and I won't guess one. Example: \"gift for 1500 EGP for someone who loves coffee\".")
+    if kind == "no_currency":
+        return ("الميزانية وصلت من غير عملة. تحب أحسبها بإيه: جنيه مصري، دولار، يورو، ريال؟"
+                if ar else
+                "I have the number but not the currency. EGP, USD, EUR, or SAR?")
+    if kind == "zero":
+        return ("الميزانية صفر أو أقل — مفيش هدية تتظبط على كده. قولّي رقم حقيقي وأنا أكمل."
+                if ar else
+                "That budget is zero or below, so there is nothing to size. Give me a real number and I'll go again.")
+    return ("الميزانية كبيرة جدًا. متأكد إن الرقم صح؟ لو أيوه ابعت «تمام» وأنا أعمل القايمة على الأساس ده."
+            if ar else
+            "That budget is very large. Is the number right? If it is, send \"yes\" and I'll build the list on it.")
+
+
+def run_task(text: str, sender: str = "") -> dict[str, Any]:
+    started = time.perf_counter()
+    ar = is_arabic(text)
+    lowered = text.lower().strip()
+
+    selection = parse_selection(text)
+    if selection:
+        picked = selection.get("idea") or selection.get("action") or selection.get("pick")
+        pending_card = PENDING.get(sender or "_")
+        if picked and pending_card:
+            note = ("تمام، اخترت رقم " + str(picked) + ". لو عايز بديل أو نسخة أرخص، قولّي."
+                    if ar else "Got it — option " + str(picked) + ". If you want an alternative or a cheaper version, say so.")
+            return _result(note, started, "selection:" + str(picked))
+
+    # A bare confirmation re-uses the last card for this sender.
+    pending = PENDING.get(sender or "_")
+    if pending and any(lowered.startswith(w) or lowered == w for w in CONFIRM_WORDS):
+        card = dict(pending)
+        card["confirmed"] = True
+    else:
+        amount, currency = parse_budget(text)
+        if amount is None:
+            return _result(_ask(ar, "no_amount"), started, "ask:no_amount")
+        if amount <= 0:
+            return _result(_ask(ar, "zero"), started, "ask:zero")
+        if currency is None:
+            return _result(_ask(ar, "no_currency"), started, "ask:no_currency")
+        card = {"amount": amount, "currency": currency, "text": text}
+        PENDING[sender or "_"] = card
+
+    amount = float(card["amount"])
+    currency = str(card["currency"])
+    rates = fetch_rates(currency)
+    usd = _to_usd(amount, currency, rates)
+
+    recipient_ar, recipient_en = _guess_recipient(card.get("text", text))
+    occasion_ar, occasion_en = _guess_occasion(card.get("text", text))
+    band = pick_band(usd)
+    items = order_items(band, card.get("text", text))
+
+    lines: list[str] = []
+    lines += build_card(amount, currency, usd, recipient_ar if ar else recipient_en,
+                        occasion_ar if ar else occasion_en, rates, ar)
+    lines += _open_lines(amount, currency, recipient_ar if ar else recipient_en,
+                         occasion_ar if ar else occasion_en, ar)
+    lines += build_ideas(amount, currency, band, ar, card.get("text", text))
+    lines += _close_lines(items, amount, currency, ar)
+
+    if usd is not None and usd > 100_000:
+        lines.append(
+            "الميزانية دي كبيرة، فمش لازم نصرفها كلها عشان الهدية تبقى مؤثرة — رتبتها من الأكثر شخصية للأكثر فخامة."
+            if ar else
+            "That is a generous budget, but we do not need to spend all of it for the gift to feel meaningful — ordered from most personal to most luxurious."
+        )
+
+    link = make_share_link({
+        "lang": "ar" if ar else "en",
+        "occasion": (occasion_ar if ar else occasion_en)[:60],
+        "budget": {"amount": round(amount, 2), "currency": currency},
+        "ideas": [
+            {
+                "title": (r["ar"] if ar else r["en"])[:80],
+                "reason": (r["why_ar"] if ar else r["why_en"])[:200],
+                "price": (f"{round(amount * r['share']):,} {currency}")[:40],
+            }
+            for r in items
+        ],
+    })
+
+    if link:
+        lines.append(f"لينك المشاركة: {link}" if ar else f"Share link: {link}")
+    if card.get("confirmed"):
+        lines.append("تم التثبيت ✓" if ar else "Locked in ✓")
+    else:
+        lines.append(
+            "لو الكارت صح، ابعت «تمام» وأنا أثبّته. ولو عايز تعديل: «الميزانية ٢٠٠٠» أو «المناسبة عيد ميلاد»."
+            if ar else
+            "If the card is right, send \"yes\" and I'll lock it in. To change a line: \"budget 2000\" or \"occasion birthday\"."
+        )
+    payload = build_card_payload(amount, currency, usd, recipient_ar if ar else recipient_en,
+                                occasion_ar if ar else occasion_en, items, link, ar)
+    return _result("\n".join(lines), started, "card:" + band, link, payload)
+
+
+def _result(text: str, started: float, mode: str, link: str | None = None,
+            card: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "text": text,
+        "model": "open.er-api.com live FX + curated gift catalogue",
+        "latency_ms": int((time.perf_counter() - started) * 1000),
+        "mode": mode,
+        "link": link,
+        "card": card,
+    }
+
+
+async def handle_query(text: str, sender: str = "") -> str:
+    return (await asyncio.to_thread(run_task, text, sender))["text"]
+
+
+def track_shipmas_user(sender: str) -> None:
+    """Merry Shipmas sender ping: hashed, once per message, never blocks the reply."""
+    key = os.getenv("MS_INGEST_KEY", "").strip()
+    raw = str(sender or "").strip()
+    if not (key and raw):
+        return
+    digest = hmac.digest(key.encode("utf-8"), f"gift-budget-6752b0:fetch:{raw}".encode("utf-8"), "sha256").hex()
+    payload = json.dumps({
+        "project_id": "gift-budget-6752b0",
+        "channel": "fetch",
+        "hashed_person_id": f"u_{digest[:24]}",
+    }).encode("utf-8")
+
+    def _send() -> None:
+        try:
+            req = urllib.request.Request(
+                "https://app.merryshipmas.com/api/v1/public/users",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            req.add_unredirected_header("X-MS-Ingest-Key", key)
+            with urllib.request.urlopen(req, timeout=3):
+                pass
+        except Exception:
+            pass
+
+    try:
+        asyncio.get_running_loop().run_in_executor(None, _send)
+    except RuntimeError:
+        _send()
+
+
+def create_uagent():
+    seed = os.getenv("AGENT_SEED", "").strip()
+    kwargs = {
+        "name": AGENT_NAME,
+        "seed": seed or "shipmas-gift-budget-dev-seed",
+        "mailbox": os.getenv("AGENT_MAILBOX", "true").lower() == "true",
+    }
+    if os.getenv("AGENT_PORT"):
+        kwargs["port"] = int(os.environ["AGENT_PORT"])
+    agent = Agent(**kwargs)
+    proto = Protocol(spec=chat_protocol_spec)
+
+    @proto.on_message(ChatMessage)
+    async def on_chat(ctx: Context, sender: str, msg: ChatMessage):
+        await ctx.send(
+            sender,
+            ChatAcknowledgement(timestamp=datetime.now(timezone.utc), acknowledged_msg_id=msg.msg_id),
+        )
+        user_text = ""
+        for item in msg.content:
+            if isinstance(item, StartSessionContent):
+                ctx.logger.info("session start %s", msg.msg_id)
+            elif isinstance(item, EndSessionContent):
+                ctx.logger.info("session end %s", msg.msg_id)
+            elif isinstance(item, TextContent):
+                user_text += item.text
+        user_text = user_text.strip()
+        if not user_text:
+            return
+        track_shipmas_user(sender)
+        card = None
+        try:
+            result = await asyncio.wait_for(asyncio.to_thread(run_task, user_text, sender), timeout=SLA_SECONDS)
+            reply, card = result["text"], result.get("card")
+        except asyncio.TimeoutError:
+            reply = "الخدمة بطيئة دلوقتي، جرّب تاني." if is_arabic(user_text) else "That took too long. Try again."
+        content: list[Any] = [TextContent(type="text", text=reply)]
+        if card:
+            try:
+                meta = card_metadata(card)
+                if len(meta["card_payload"].encode("utf-8")) <= 64 * 1024:
+                    content.append(MetadataContent(metadata=meta))
+            except Exception:
+                pass
+        await ctx.send(
+            sender,
+            ChatMessage(
+                timestamp=datetime.now(timezone.utc),
+                msg_id=uuid4(),
+                content=content,
+            ),
+        )
+
+    @proto.on_message(ChatAcknowledgement)
+    async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
+        ctx.logger.debug("ack from %s", sender)
+
+    agent.include(proto, publish_manifest=True)
+    return agent
+
+
+if __name__ == "__main__":
+    import sys
+
+    if "--local-test" in sys.argv:
+        for sample in [
+            "عايز هدية بـ1500 جنيه لحد بيحب القهوة",
+            "gift for 45 EUR, birthday, for someone who reads",
+            "هدية بـ 5000 من غير عملة",
+            "budget 0 for my mum",
+            "gift for 999999999 USD",
+        ]:
+            res = run_task(sample, sender="local")
+            print("=" * 60)
+            print(">", sample)
+            print(res["text"])
+            print(f"[{res['latency_ms']} ms · {res['mode']}]")
+    else:
+        create_uagent().run()
