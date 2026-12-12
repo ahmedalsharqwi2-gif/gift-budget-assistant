@@ -36,6 +36,9 @@ from uagents_core.contrib.protocols.chat import (
 )
 
 AGENT_NAME = os.getenv("AGENT_NAME", "gift-budget-specialist")
+_RCP: dict[str, str] = {"ar": "", "en": ""}
+_OCC: dict[str, str] = {"ar": "", "en": ""}
+
 SLA_SECONDS = float(os.getenv("AGENT_SLA_SECONDS", "10"))
 FX_TIMEOUT = float(os.getenv("FX_TIMEOUT_SECONDS", "2.5"))
 SHARE_BASE = os.getenv("GB_SHARE_BASE", "https://gift-budget-share.alsharqwi4.workers.dev").strip()
@@ -310,6 +313,23 @@ def _money(amount: float, currency: str, ar: bool) -> str:
     return f"{amount:,.0f} {currency}"
 
 
+def occasion_label(occasion: str, ar: bool) -> str:
+    """One wording for the occasion, used by the text, the card and the share page."""
+    if ar:
+        return "من غير مناسبة محددة" if occasion in ("", "مناسبة عادية", "مناسبة عادية ") else occasion
+    return "no particular occasion" if occasion in ("", "a normal occasion") else occasion
+
+
+def _reason(row: dict[str, Any], ar: bool, recipient: str, occasion: str,
+            price: str, budget: str) -> str:
+    """A reason composed for this person, this occasion and this budget."""
+    if ar:
+        return (f"{row['why_ar']} ومناسب لـ{recipient} في {occasion}: "
+                f"سعره {price} من أصل {budget}.")
+    return (f"{row['why_en']} It fits {recipient} for {occasion}: "
+            f"{price} out of {budget}.")
+
+
 def build_card(amount: float, currency: str, usd: float | None, recipient: str,
                occasion: str, rates: dict[str, Any] | None, ar: bool) -> list[str]:
     """Editorial header for the gift card: what it is, for whom, for how much."""
@@ -506,13 +526,19 @@ def _close_lines(items: list[dict[str, Any]], amount: float, currency: str, ar: 
     if ar:
         return [
             "",
-            f"اختياري الأول: {safest['ar']} — {safest['why_ar']}",
+            "اختياري الأول: " + safest["ar"] + " — " + _reason(
+                safest, True, _RCP.get("ar", ""), _OCC.get("ar", ""),
+                _money(amount * safest["share"], currency, True),
+                _money(amount, currency, True)),
             f"ولو عايز حاجة أجرأ شوية: {boldest['ar']}.",
             "التفاصيل الكاملة في الكارت تحت. الأسعار تقريبية، اتأكد قبل الشراء.",
         ]
     return [
         "",
-        f"My first pick: {safest['en']} — {safest['why_en']}",
+        "My first pick: " + safest["en"] + " — " + _reason(
+            safest, False, _RCP.get("en", ""), _OCC.get("en", ""),
+            _money(amount * safest["share"], currency, False),
+            _money(amount, currency, False)),
         f"If you want something bolder: {boldest['en']}.",
         "Full detail is in the card below. Prices are approximate, check before buying.",
     ]
@@ -556,6 +582,17 @@ def make_share_link(payload: dict[str, Any]) -> str | None:
 
 
 
+def _ar_digits_deep(obj: Any) -> Any:
+    """Render every number in the card the same way as in the text."""
+    if isinstance(obj, str):
+        return re.sub(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?", lambda m: m.group(0).translate(AR_DIGITS), obj)
+    if isinstance(obj, list):
+        return [_ar_digits_deep(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _ar_digits_deep(v) for k, v in obj.items()}
+    return obj
+
+
 def build_card_payload(amount: float, currency: str, usd: float | None, recipient: str,
                        occasion: str, items: list[dict[str, Any]], link: str | None,
                        ar: bool) -> dict[str, Any]:
@@ -591,7 +628,9 @@ def build_card_payload(amount: float, currency: str, usd: float | None, recipien
                     {"type": "text", "value": title, "style": "emphasis"},
                     {"type": "text", "value": _money(price, currency, ar), "style": "body"},
                 ]},
-                {"type": "text", "value": row["why_ar"] if ar else row["why_en"], "style": "body"},
+                {"type": "text", "value": _reason(row, ar, recipient, occasion,
+                                                 _money(price, currency, ar),
+                                                 _money(amount, currency, ar)), "style": "body"},
                 {"type": "text", "value": (f"أحسن نسخة منها: {row['var_ar']}" if ar else f"Best version: {row['var_en']}"), "style": "muted"},
                 {"type": "text", "value": (f"خلي بالك: {row['cau_ar']}" if ar else f"Watch out for: {row['cau_en']}"), "style": "muted"},
             ],
@@ -693,14 +732,17 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
 
     recipient_ar, recipient_en = _guess_recipient(card.get("text", text))
     occasion_ar, occasion_en = _guess_occasion(card.get("text", text))
+    _RCP["ar"], _RCP["en"] = recipient_ar, recipient_en
+    _OCC["ar"] = occasion_label(occasion_ar, True)
+    _OCC["en"] = occasion_label(occasion_en, False)
     band = pick_band(usd)
     items = order_items(band, card.get("text", text))
 
     lines: list[str] = []
     lines += build_card(amount, currency, usd, recipient_ar if ar else recipient_en,
-                        occasion_ar if ar else occasion_en, rates, ar)
+                        _OCC["ar"] if ar else _OCC["en"], rates, ar)
     lines += _open_lines(amount, currency, recipient_ar if ar else recipient_en,
-                         occasion_ar if ar else occasion_en, ar)
+                         _OCC["ar"] if ar else _OCC["en"], ar)
     lines += build_ideas(amount, currency, band, ar, card.get("text", text))
     lines += _close_lines(items, amount, currency, ar, card.get("text", text))
 
@@ -713,7 +755,7 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
 
     share_payload = {
         "lang": "ar" if ar else "en",
-        "occasion": (occasion_ar if ar else occasion_en)[:60],
+        "occasion": (_OCC["ar"] if ar else _OCC["en"])[:60],
         "budget": {"amount": round(amount, 2), "currency": currency},
         "ideas": [
             {
@@ -736,7 +778,9 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
             "If the card is right, send \"yes\" and I'll lock it in. To change a line: \"budget 2000\" or \"occasion birthday\"."
         )
     payload = build_card_payload(amount, currency, usd, recipient_ar if ar else recipient_en,
-                                occasion_ar if ar else occasion_en, items, None, ar)
+                                _OCC["ar"] if ar else _OCC["en"], items, None, ar)
+    if ar:
+        payload = _ar_digits_deep(payload)
     text_out = "\n".join(lines)
     if ar:
         text_out = re.sub(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)?",
