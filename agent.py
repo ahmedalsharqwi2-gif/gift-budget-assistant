@@ -43,7 +43,7 @@ SLA_SECONDS = float(os.getenv("AGENT_SLA_SECONDS", "10"))
 FX_TIMEOUT = float(os.getenv("FX_TIMEOUT_SECONDS", "2.5"))
 SHARE_BASE = os.getenv("GB_SHARE_BASE", "https://gift-budget-share.alsharqwi4.workers.dev").strip()
 SHARE_TIMEOUT = float(os.getenv("GB_SHARE_TIMEOUT", "3"))
-SHARE_KEY = os.getenv("GB_SHARE_KEY", "XrK5REG8bPKt4oZ3tcBhcT1h6nbwIp6zCLKNiLv6Xd4").strip()
+SHARE_KEY = os.getenv("GB_SHARE_KEY", "").strip()
 
 FX_URL = "https://open.er-api.com/v6/latest/{base}"
 
@@ -560,7 +560,7 @@ def price_label(amount: float, currency: str, ar: bool) -> str:
 
 def make_share_link(payload: dict[str, Any]) -> str | None:
     """POST the card to the share service (contract v1) and return its public URL."""
-    if not SHARE_BASE:
+    if not SHARE_BASE or not SHARE_KEY:
         return None
     try:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -949,4 +949,10 @@ if __name__ == "__main__":
             print(res["text"])
             print(f"[{res['latency_ms']} ms · {res['mode']}]")
     else:
+        if not SHARE_KEY:
+            raise SystemExit(
+                "GB_SHARE_KEY is not set. The agent refuses to start without the share "
+                "service key: the share link is part of the product, and a hardcoded "
+                "fallback key must never be used again."
+            )
         agent.run()

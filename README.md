@@ -30,3 +30,19 @@ The agent publishes its protocol manifest at startup, which is what lets ASI:One
 - Deployed commit: `6c9c7cd`
 
 Built for Merry Shipmas 2026, Fetch.ai challenge.
+
+## Security note (12 Dec 2026)
+
+An earlier version of `agent.py` carried a default value for `GB_SHARE_KEY` in this public
+repository. That key guarded `POST /api/share` on the share service, so anyone reading the
+repository could have created cards on our domain.
+
+What changed:
+
+- the default is gone: `GB_SHARE_KEY` comes from the environment only;
+- the agent refuses to start when `GB_SHARE_KEY` is missing, instead of falling back;
+- the Worker accepts a comma-separated key list, so a key can be rotated without downtime;
+- the exposed key was revoked in the Worker and replaced. It no longer works.
+
+Never commit a key, token or seed to this repository. The agent reads its secrets from the
+Agentverse environment.
