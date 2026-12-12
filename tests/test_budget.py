@@ -37,3 +37,20 @@ def test_missing_currency_returns_none():
 def test_zero_budget_is_refused():
     result = run_task("ميزانية ٠ جنيه لحد بيحب القهوة", sender="test")
     assert "صفر" in result["text"]
+
+
+def test_card_is_compact():
+    """The ASI:One card carries three short lines per idea and no badges."""
+    from agent import build_card_payload, order_items
+
+    items = order_items("mid", "هدية لحد بيحب القهوة")
+    payload = build_card_payload(1000, "EGP", 20.0, "حد بيحب القهوة", "عيد ميلاد",
+                                 items, "https://example.invalid/s/1", True)
+    blocks = payload["root"]["children"]
+    groups = [b for b in blocks if b.get("type") == "group"]
+    assert len(groups) == 5
+    for g in groups:
+        assert len(g["children"]) == 3, g["children"]
+        assert all(c["type"] == "text" for c in g["children"])
+    flat = str(payload)
+    assert "badge" not in flat
