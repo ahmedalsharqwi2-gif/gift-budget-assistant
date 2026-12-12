@@ -596,47 +596,39 @@ def _ar_digits_deep(obj: Any) -> Any:
 def build_card_payload(amount: float, currency: str, usd: float | None, recipient: str,
                        occasion: str, items: list[dict[str, Any]], link: str | None,
                        ar: bool) -> dict[str, Any]:
-    """Custom interactive card: editorial header, five ideas, share button."""
+    """Custom interactive card: three short lines per idea, no badges."""
     occ = ("من غير مناسبة محددة" if occasion == "مناسبة عادية" else occasion) if ar else occasion
     header = "٥ أفكار هدية" if ar else "5 Gift Ideas"
-    sub = (f"لمناسبة {occ} · ميزانية {_money(amount, currency, True)}" if ar
-           else f"For {occ} · Budget {_money(amount, currency, False)}")
+    if ar:
+        sub = f"{recipient} · {occ} · ميزانية {_money(amount, currency, True)}"
+    else:
+        sub = f"{recipient} · {occ} · budget {_money(amount, currency, False)}"
     if usd is not None and currency != "USD":
         sub += f" · ≈ ${usd:,.2f}"
 
     blocks: list[dict[str, Any]] = [
         {"type": "heading", "value": header, "level": 1},
         {"type": "text", "value": sub, "style": "muted"},
-        {"type": "text", "value": (f"الشخص: {recipient}" if ar else f"For: {recipient}"), "style": "body"},
-        {"type": "divider"},
     ]
 
     for i, row in enumerate(items, 1):
-        price = amount * row["share"]
-        title = f"{i}. {row['ar'] if ar else row['en']}"
-        badges = []
-        if i == 1:
-            badges = [{"type": "badge", "label": "اختياري الأول" if ar else "Top pick", "variant": "success"}]
-        elif i == 3:
-            badges = [{"type": "badge", "label": "مفاجأة أجرأ" if ar else "Bolder pick", "variant": "info"}]
+        price_txt = _money(amount * row["share"], currency, ar)
+        name = row["ar"] if ar else row["en"]
+        if ar:
+            note = f"أحسن نسخة: {row['var_ar']} · خلي بالك: {row['cau_ar']}"
+        else:
+            note = f"Best version: {row['var_en']} · watch out: {row['cau_en']}"
         blocks.append({
             "type": "group",
             "direction": "column",
             "gap": 1,
             "children": [
-                {"type": "group", "direction": "row", "gap": 2, "children": [
-                    {"type": "text", "value": title, "style": "emphasis"},
-                    {"type": "text", "value": _money(price, currency, ar), "style": "body"},
-                ]},
-                {"type": "text", "value": _reason(row, ar, recipient, occasion,
-                                                 _money(price, currency, ar),
+                {"type": "text", "value": f"{i}. {name} — {price_txt}", "style": "emphasis"},
+                {"type": "text", "value": _reason(row, ar, recipient, occasion, price_txt,
                                                  _money(amount, currency, ar)), "style": "body"},
-                {"type": "text", "value": (f"أحسن نسخة منها: {row['var_ar']}" if ar else f"Best version: {row['var_en']}"), "style": "muted"},
-                {"type": "text", "value": (f"خلي بالك: {row['cau_ar']}" if ar else f"Watch out for: {row['cau_en']}"), "style": "muted"},
+                {"type": "text", "value": note, "style": "muted"},
             ],
         })
-        if badges:
-            blocks[-1]["children"] = badges + blocks[-1]["children"]
         if i < len(items):
             blocks.append({"type": "divider"})
 
@@ -922,7 +914,7 @@ async def _publish_manifest(ctx: Context):
 
 @agent.on_event("startup")
 async def boot_marker(ctx: Context):
-    ctx.logger.info("BOOT-V10 gift-budget loaded")
+    ctx.logger.info("BOOT-V11 gift-budget loaded")
 
 @agent.on_event("startup")
 async def warm_rates(ctx: Context):
