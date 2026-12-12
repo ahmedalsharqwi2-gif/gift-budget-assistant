@@ -17,7 +17,7 @@ A uAgent that turns a gift budget into five concrete gift ideas, sized to the mo
 @gift-budget-assistan gift for 45 EUR, birthday, for someone who reads
 ```
 
-Deployed commit: `2fd3765`.
+Deployed commit: `2e3ff38`.
 
 ## What it does
 
