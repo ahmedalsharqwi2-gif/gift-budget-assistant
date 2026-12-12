@@ -44,6 +44,7 @@ FX_TIMEOUT = float(os.getenv("FX_TIMEOUT_SECONDS", "2.5"))
 SHARE_BASE = os.getenv("GB_SHARE_BASE", "https://gift-budget-share.alsharqwi4.workers.dev").strip()
 SHARE_TIMEOUT = float(os.getenv("GB_SHARE_TIMEOUT", "3"))
 SHARE_KEY = os.getenv("GB_SHARE_KEY", "").strip()
+MS_INGEST_KEY = os.getenv("MS_INGEST_KEY", "").strip()
 
 FX_URL = "https://open.er-api.com/v6/latest/{base}"
 
@@ -800,7 +801,7 @@ async def handle_query(text: str, sender: str = "") -> str:
 
 def track_shipmas_user(sender: str) -> None:
     """Merry Shipmas sender ping: hashed, once per message, never blocks the reply."""
-    key = os.getenv("MS_INGEST_KEY", "msk_ee27aa095aab80f86ab238c8d65962452ef925fcd8701f44").strip()
+    key = MS_INGEST_KEY
     raw = str(sender or "").strip()
     if not (key and raw):
         return
@@ -914,6 +915,8 @@ async def _publish_manifest(ctx: Context):
 
 @agent.on_event("startup")
 async def boot_marker(ctx: Context):
+    if not MS_INGEST_KEY:
+        ctx.logger.warning("Shipmas interaction counting disabled: MS_INGEST_KEY is not configured.")
     ctx.logger.info("BOOT-V11 gift-budget loaded")
 
 @agent.on_event("startup")
