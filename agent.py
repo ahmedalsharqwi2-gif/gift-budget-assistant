@@ -385,6 +385,21 @@ def _close_lines(items: list[dict[str, Any]], amount: float, currency: str, ar: 
     ]
 
 
+AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+AR_CURRENCY = {"EGP": "ج.م", "USD": "دولار", "EUR": "يورو", "SAR": "ريال", "AED": "درهم",
+               "GBP": "جنيه إسترليني", "KWD": "دينار", "QAR": "ريال قطري"}
+
+
+def price_label(amount: float, currency: str, ar: bool) -> str:
+    """Price as it should read on the share page: Arabic-Indic digits and a short
+    Arabic currency for the Arabic page, plain digits and the code for English."""
+    whole = f"{round(amount):,}"
+    if ar:
+        unit = AR_CURRENCY.get(currency, currency)
+        return f"{whole.translate(AR_DIGITS)} {unit}"
+    return f"{whole} {currency}"
+
+
 def make_share_link(payload: dict[str, Any]) -> str | None:
     """POST the card to the share service (contract v1) and return its public URL."""
     if not SHARE_BASE:
@@ -394,7 +409,7 @@ def make_share_link(payload: dict[str, Any]) -> str | None:
         req = urllib.request.Request(
             SHARE_BASE.rstrip("/") + "/api/share",
             data=body,
-            headers={"Content-Type": "application/json", "X-Share-Key": SHARE_KEY},
+            headers={"Content-Type": "application/json", "X-Share-Key": SHARE_KEY, "User-Agent": "GiftBudgetAssistant/1.0", "Accept": "application/json"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=SHARE_TIMEOUT) as resp:
@@ -572,7 +587,7 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
             {
                 "title": (r["ar"] if ar else r["en"])[:80],
                 "reason": (r["why_ar"] if ar else r["why_en"])[:200],
-                "price": (f"{round(amount * r['share']):,} {currency}")[:40],
+                "price": price_label(amount * r["share"], currency, ar)[:40],
             }
             for r in items
         ],
