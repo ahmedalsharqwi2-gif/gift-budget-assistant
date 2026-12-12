@@ -455,7 +455,8 @@ def order_items(band: str, text: str) -> list[dict[str, Any]]:
         for row in base:
             if interest in row.get("interests", ()) and row not in picked:
                 picked.append(row)
-    for row in base:
+    fillers = [r for r in base if not r.get("interests")] + [r for r in base if r.get("interests")]
+    for row in fillers:
         if len(picked) >= 5:
             break
         if row not in picked:
@@ -463,24 +464,15 @@ def order_items(band: str, text: str) -> list[dict[str, Any]]:
     return picked[:5]
 
 def build_ideas(amount: float, currency: str, band: str, ar: bool, text: str = "") -> list[str]:
-    """Five ideas, each with a person-linked reason, the best version, and a caution."""
+    """One line per idea. The reasons, the best version and the caution live in the card."""
     out: list[str] = []
-    items = order_items(band, text)
-    for i, row in enumerate(items, 1):
+    for i, row in enumerate(order_items(band, text), 1):
         price = amount * row["share"]
         if ar:
             out.append(f"{i}. {row['ar']} — حوالي {_money(price, currency, True)}")
-            out.append(f"   ليه دي مناسبة؟ {row['why_ar']}")
-            out.append(f"   أحسن نسخة منها: {row['var_ar']}")
-            out.append(f"   خلي بالك: {row['cau_ar']}")
         else:
             out.append(f"{i}. {row['en']} — about {_money(price, currency, False)}")
-            out.append(f"   Why this works: {row['why_en']}")
-            out.append(f"   Best version to buy: {row['var_en']}")
-            out.append(f"   Watch out for: {row['cau_en']}")
-        out.append("   ────────────────────")
-    return out[:-1]
-
+    return out
 
 def _open_lines(amount: float, currency: str, recipient: str, occasion: str, ar: bool) -> list[str]:
     if ar:
@@ -500,23 +492,30 @@ def _open_lines(amount: float, currency: str, recipient: str, occasion: str, ar:
     ]
 
 
-def _close_lines(items: list[dict[str, Any]], amount: float, currency: str, ar: bool) -> list[str]:
+def _close_lines(items: list[dict[str, Any]], amount: float, currency: str, ar: bool,
+                 text: str = "") -> list[str]:
+    interests = set(_interests(text))
+    matches = [r for r in items if set(r.get("interests", ())) & interests]
+    if matches:
+        pool = matches
+    else:
+        neutral = [r for r in items if not r.get("interests")]
+        pool = neutral or items
+    safest = min(pool, key=lambda r: r["share"])
+    boldest = max(pool, key=lambda r: r["share"])
     if ar:
         return [
             "",
-            f"اختياري الأول لو عايز هدية آمنة ومضمونة: {items[0]['ar']}.",
-            f"ولو عايز مفاجأة أجرأ شوية: {items[2]['ar']}.",
-            "شارك القائمة دي مع حد يعرف الشخص كويس، وخليه يختار معاك قبل ما تشتري.",
-            "الأسعار تقريبية، اتأكد قبل الشراء.",
+            f"اختياري الأول: {safest['ar']} — {safest['why_ar']}",
+            f"ولو عايز حاجة أجرأ شوية: {boldest['ar']}.",
+            "التفاصيل الكاملة في الكارت تحت. الأسعار تقريبية، اتأكد قبل الشراء.",
         ]
     return [
         "",
-        f"My first pick for a safe, reliable gift: {items[0]['en']}.",
-        f"For something bolder: {items[2]['en']}.",
-        "Share this list with someone who knows them well and choose together before you buy.",
-        "Prices are approximate. Check before buying.",
+        f"My first pick: {safest['en']} — {safest['why_en']}",
+        f"If you want something bolder: {boldest['en']}.",
+        "Full detail is in the card below. Prices are approximate, check before buying.",
     ]
-
 
 AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 AR_CURRENCY = {"EGP": "ج.م", "USD": "دولار", "EUR": "يورو", "SAR": "ريال", "AED": "درهم",
@@ -703,7 +702,7 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
     lines += _open_lines(amount, currency, recipient_ar if ar else recipient_en,
                          occasion_ar if ar else occasion_en, ar)
     lines += build_ideas(amount, currency, band, ar, card.get("text", text))
-    lines += _close_lines(items, amount, currency, ar)
+    lines += _close_lines(items, amount, currency, ar, card.get("text", text))
 
     if usd is not None and usd > 100_000:
         lines.append(
