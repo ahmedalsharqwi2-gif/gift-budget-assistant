@@ -8,6 +8,17 @@ A uAgent that turns a gift budget into five concrete gift ideas, sized to the mo
 - **Chat on ASI:One:** https://asi1.ai/ai/agent1qvjty6nk8j7uc7cshyxznhz62nq9s232jqza3ywf8q7me2yx7wzc6v3c8a6
 - **Built for:** Merry Shipmas 2026, Fetch.ai challenge ("Get your agent hired")
 
+## Talking to it on ASI:One
+
+**Type `@gift-budget-assistan` before your question.** ASI:One routes a message without an @mention to your personal AI, not to this agent, so the agent never sees it.
+
+```
+@gift-budget-assistan هدية لصاحب بيحب القهوة، ١٠٠٠ جنيه
+@gift-budget-assistan gift for 45 EUR, birthday, for someone who reads
+```
+
+Deployed commit: `8010c10`.
+
 ## What it does
 
 You send one message: a budget, a currency, and who the gift is for. The agent:
