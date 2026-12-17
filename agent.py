@@ -665,6 +665,10 @@ def _close_lines(items: list[dict[str, Any]], amount: float, currency: str, ar: 
         "Full detail is in the card below. Prices are approximate, check before buying.",
     ]
 
+# The share Worker only accepts these five currencies; anything else would fail
+# its validation and silently cost the user their share link.
+WORKER_CURRENCIES = {"EGP", "USD", "EUR", "SAR", "AED"}
+
 AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 AR_CURRENCY = {"EGP": "ج.م", "USD": "دولار", "EUR": "يورو", "GBP": "إسترليني", "SAR": "ريال", "AED": "درهم",
                "GBP": "جنيه إسترليني", "KWD": "دينار", "QAR": "ريال قطري"}
@@ -870,10 +874,16 @@ def run_task(text: str, sender: str = "") -> dict[str, Any]:
             "That is a generous budget, but we do not need to spend all of it for the gift to feel meaningful — ordered from most personal to most luxurious."
         )
 
+    share_currency, share_amount = currency, amount
+    if currency not in WORKER_CURRENCIES:
+        converted = usd if usd is not None else _to_usd(amount, currency, None)
+        if converted is not None:
+            share_currency, share_amount = "USD", converted
+
     share_payload = {
         "lang": "ar" if ar else "en",
         "occasion": (_OCC["ar"] if ar else _OCC["en"])[:60],
-        "budget": {"amount": round(amount, 2), "currency": currency},
+        "budget": {"amount": round(share_amount, 2), "currency": share_currency},
         "ideas": [
             {
                 "title": (r["ar"] if ar else r["en"])[:80],
