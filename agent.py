@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -36,13 +37,14 @@ from uagents_core.contrib.protocols.chat import (
 )
 
 AGENT_NAME = os.getenv("AGENT_NAME", "gift-budget-specialist")
+_log = logging.getLogger("gift-budget")
 _RCP: dict[str, str] = {"ar": "", "en": ""}
 _OCC: dict[str, str] = {"ar": "", "en": ""}
 
 SLA_SECONDS = float(os.getenv("AGENT_SLA_SECONDS", "10"))
 FX_TIMEOUT = float(os.getenv("FX_TIMEOUT_SECONDS", "2.5"))
 SHARE_BASE = os.getenv("GB_SHARE_BASE", "https://gift-budget-share.alsharqwi4.workers.dev").strip()
-SHARE_TIMEOUT = float(os.getenv("GB_SHARE_TIMEOUT", "3"))
+SHARE_TIMEOUT = float(os.getenv("GB_SHARE_TIMEOUT", "8"))
 SHARE_KEY = os.getenv("GB_SHARE_KEY", "").strip()
 MS_INGEST_KEY = os.getenv("MS_INGEST_KEY", "").strip()
 
@@ -70,100 +72,131 @@ CURRENCY_MARK = {"EGP": "جنيه", "USD": "$", "EUR": "€", "GBP": "£", "SAR"
 # where_ar, where_en, share_of_budget
 CATALOGUE: dict[str, list[dict[str, Any]]] = {
     "small": [
-        {"ar": "كوب قهوة خزفي مصنوع بإيد", "en": "A handmade ceramic cup",
-         "why_ar": "لأنه بيحب القهوة فعلًا، فدي مش هدية شكلية؛ دي حاجة هيستخدمها كل يوم ويفتكرك مع أول فنجان.",
-         "why_en": "Because they genuinely love coffee, this will not feel decorative. They will use it every day and think of you with the first cup.",
-         "var_ar": "لون هادي وسعة متوسطة، من غير شعارات كبيرة.", "var_en": "A calm colour and medium size, without large logos.",
-         "cau_ar": "اتأكد إنه مناسب لغسالة الأطباق لو بيستخدمها.", "cau_en": "Check that it is dishwasher-safe if they use one.",
-         "share": 0.45},
-        {"ar": "فاصل كتاب معدني أنيق", "en": "An elegant metal bookmark",
-         "why_ar": "لأنه صغير وسعره داخل الميزانية، لكن شكله واختياره بيقولوا إنك فكرت فيه بجد.",
-         "why_en": "Because it is small and comfortably within budget, yet thoughtful enough to show you really considered them.",
-         "var_ar": "تصميم بسيط من غير عبارات جاهزة.", "var_en": "A simple design without ready-made slogans.",
-         "cau_ar": "الحواف الحادة ممكن تقطع الصفحات.", "cau_en": "Sharp edges can damage pages.",
-         "share": 0.20},
-        {"ar": "نبتة صغيرة في أصيص حلو", "en": "A small plant in a nice pot",
-         "why_ar": "لأنها حاجة عايشة هتفضل في الأوضة بعد المناسبة، وكل مرة يشوفها هتذكّره باليوم.",
-         "why_en": "Because it is something alive that stays in the room after the occasion, and it brings the day back every time they see it.",
-         "var_ar": "نبتة قليلة العناية زي الزاميوكولكاس أو بوتس.", "var_en": "A low-maintenance one, like a ZZ plant or pothos.",
-         "cau_ar": "لو عنده حيوانات، اتأكد إنها مش سامة.", "cau_en": "If they have pets, check that it is not toxic.",
-         "share": 0.35},
-        {"ar": "شوكولاتة حرفية بعلبة محترمة", "en": "Craft chocolate in a proper box",
-         "why_ar": "لأنها بتخلص بسرعة، بس اللحظة اللي بتتفتح فيها هي الهدية نفسها، ومش هتتحط في درج.",
-         "why_en": "Because it disappears fast, but the moment it gets opened is the gift, and it never ends up forgotten in a drawer.",
-         "var_ar": "نسبة كاكاو عالية وعلبة صغيرة أنيقة.", "var_en": "A high cocoa percentage in a small, neat box.",
-         "cau_ar": "لو بيحب الحلويات القوية، اختار ٧٠٪ أو أكتر.", "cau_en": "If they like intense sweets, go 70% or above.",
-         "share": 0.30},
-        {"ar": "سامبلر قهوة مختصة", "en": "A specialty coffee sampler",
-         "why_ar": "لأنه بيجرّب حاجات جديدة من غير ما يلتزم بكيس كبير، والهدية بتفضل تعطي طول أسبوع.",
-         "why_en": "Because it lets them try something new without committing to a big bag, and the gift keeps giving all week.",
-         "var_ar": "٣ أكياس صغيرة من محمصة واحدة، تحميص متوسط.", "var_en": "Three small bags from one roaster, medium roast.",
-         "cau_ar": "اسأل عن تاريخ التحميص قبل الشراء.", "cau_en": "Ask for the roast date before buying.",
-         "share": 0.50},
+        {"en": "A handmade ceramic cup", "ar": "كوب خزفي مصنوع بإيد", "why_en": "Handmade means one of a kind, and a cup gets used every morning so it keeps reminding them of you.", "why_ar": "المصنوع بإيد بيبقى واحد بس زي صاحبه، والكوب بيتستخدم كل صباح فبيفضل يفتكره بيك.", "share": 0.45, "interests": ["coffee", "home"]},
+        {"en": "A bag of freshly roasted coffee", "ar": "كيس بُن محمّص قريب", "why_en": "Fresh beans get used up and re-ordered, so it is a gift that keeps happening instead of sitting on a shelf.", "why_ar": "البُن الطازة بيخلص ويتطلب تاني، فدي هدية بتتكرر مش حاجة بتتحط على الرف.", "share": 0.4, "interests": ["coffee"]},
+        {"en": "A small pour-over dripper", "ar": "قطّارة قهوة يدوية صغيرة", "why_en": "It turns brewing into a five-minute ritual and makes a better cup than most machines.", "why_ar": "بتخلي تحضير القهوة طقس خمس دقايق، وبتطلع فنجان أحسن من أغلب الماكينات.", "share": 0.4, "interests": ["coffee"]},
+        {"en": "A metal bookmark with their initial", "ar": "فاصل كتاب معدني بحرف اسمه", "why_en": "Tiny, cheap, and it says you noticed what they do with their evenings.", "why_ar": "صغير ورخيص، وبقول إنك خدت بالك بيعمل إيه في ليله.", "share": 0.2, "interests": ["books"]},
+        {"en": "A paperback by an author they already love", "ar": "رواية ورقية لمؤلف هو بيحبه", "why_en": "Picking a writer they trust shows you know their taste, not just the occasion.", "why_ar": "لما تختار كاتب هو واثق فيه، بيبان إنك عارف ذوقه مش بس المناسبة.", "share": 0.55, "interests": ["books"]},
+        {"en": "A reading light that clips to the book", "ar": "كشاف قراية بيتعلق على الكتاب", "why_en": "It fixes the exact problem a reader has every night without changing anything about how they read.", "why_ar": "بيحل المشكلة اللي القارئ بيقابلها كل ليلة من غير ما يغيّر حاجة في طريقة قرايته.", "share": 0.35, "interests": ["books"]},
+        {"en": "A low-maintenance plant in a good pot", "ar": "نبتة قليلة العناية في أصيص حلو", "why_en": "Something alive stays in the room after the occasion, and they see it every day.", "why_ar": "حاجة عايشة بتفضل في الأوضة بعد المناسبة، وبيشوفها كل يوم.", "share": 0.5, "interests": ["plants", "home"]},
+        {"en": "A pack of seeds for a herb window", "ar": "طقم بذور أعشاب للشباك", "why_en": "It gives a gardener something to do in the next weeks, not just a thing to keep.", "why_ar": "بتدي اللي بيحب الزرع شغل يعمله في الأسابيع الجاية، مش حاجة يخزنها بس.", "share": 0.3, "interests": ["plants", "kitchen"]},
+        {"en": "A proper bar of craft chocolate", "ar": "بار شوكولاتة كرافت محترم", "why_en": "One good bar beats a big box of ordinary ones, and it is finished the same week.", "why_ar": "بار واحد كويس أحسن من علبة كبيرة عادية، وبيخلص في نفس الأسبوع.", "share": 0.35, "interests": ["chocolate"]},
+        {"en": "A tin of loose-leaf tea from a single estate", "ar": "علبة شاي ورق من مزرعة واحدة", "why_en": "A tea drinker notices the difference on the first cup, and the tin stays on the counter.", "why_ar": "اللي بيشرب شاي بيفرق معاه من أول كوباية، والعلبة بتفضل على الرخامة.", "share": 0.35, "interests": ["tea"]},
+        {"en": "A good olive oil in a dark bottle", "ar": "زيت زيتون حلو في زجاجة داكنة", "why_en": "It gets used in the kitchen and reminds them of you with every meal.", "why_ar": "بيتستخدم في المطبخ ويفكّرك مع كل أكلة.", "share": 0.45, "interests": ["kitchen"]},
+        {"en": "A wooden spoon set", "ar": "طقم ملاعق خشب", "why_en": "Cheap, useful, and cooks keep them for years.", "why_ar": "رخيص ومفيد، واللي بيطبخ بيفضل يستخدمه سنين.", "share": 0.3, "interests": ["kitchen", "home"]},
+        {"en": "A silicon spatula that does not scratch", "ar": "سكاتولا سيليكون مش بتجرح الحلة", "why_en": "A small upgrade they would never buy for themselves but use every day.", "why_ar": "تطوير صغير عمره ما هيشتريه لنفسه، بس بيستخدمه كل يوم.", "share": 0.25, "interests": ["kitchen"]},
+        {"en": "A resistance band set", "ar": "طقم أستيك مطاطي للتمرين", "why_en": "It fits in a drawer and works for a home workout on a busy day.", "why_ar": "بيتشال في درج وبيشتغل لتمرين في البيت في يوم مزنوق.", "share": 0.4, "interests": ["fitness", "sports"]},
+        {"en": "A massage ball for tight shoulders", "ar": "كورة مساج للكتف", "why_en": "Small, unglamorous, and the thing they reach for after a long day at a desk.", "why_ar": "صغيرة وغير فخمة، بس هي أول حاجة هيمد إيده عليها بعد يوم طويل على المكتب.", "share": 0.3, "interests": ["fitness", "wellness"]},
+        {"en": "A printed photo in a plain frame", "ar": "صورة مطبوعة في برواز بسيط", "why_en": "A photo is the cheapest gift that people keep the longest.", "why_ar": "الصورة أرخص هدية وبتفضل أطول حاجة محفوظة.", "share": 0.35, "interests": ["photography", "home"]},
+        {"en": "A phone lens clip", "ar": "عدسة موبايل تتعلق", "why_en": "For someone who photographs with their phone, it opens a shot they cannot take today.", "why_ar": "للي بيصور بموبايله، بتفتح له لقطة مش قادر ياخدها دلوقتي.", "share": 0.45, "interests": ["photography", "tech"]},
+        {"en": "A cable organiser kit", "ar": "طقم تنظيم كابلات", "why_en": "Boring on purpose: the person with a messy desk notices it every single day.", "why_ar": "ممل عن قصد: اللي مكتبه مكركب بياخد باله منه كل يوم.", "share": 0.25, "interests": ["tech"]},
+        {"en": "A book of Sudoku and crosswords", "ar": "كتاب سودوكو وكلمات متقاطعة", "why_en": "Something to do on a train that does not need a screen.", "why_ar": "حاجة تتعمل في القطر من غير شاشة.", "share": 0.2, "interests": ["books", "learning"]},
+        {"en": "A set of fine-liner pens", "ar": "طقم أقلام فاين لاينر", "why_en": "Artists and note-takers both run out of these and both hate buying them.", "why_ar": "الرسّام واللي بياخد نوتس الاتنين بيخلصوا منها والاتنين بيكرهوا يشتروها.", "share": 0.3, "interests": ["art", "stationery", "writing"]},
+        {"en": "A pocket notebook with a stiff cover", "ar": "نوتبوك جيب بغلاف صلب", "why_en": "It survives a bag, and it is the one thing writers always use up.", "why_ar": "بيستحمل الشنطة، وهو الحاجة الوحيدة اللي الكاتب بيخلصها دايمًا.", "share": 0.25, "interests": ["writing", "stationery"]},
+        {"en": "A monthly playlist printed as a card", "ar": "كارت بلاي ليست الشهر", "why_en": "Costs almost nothing and proves you listened to what they like.", "why_ar": "تكلفته تقريبًا صفر وبتثبت إنك سمعت اللي بيحبه.", "share": 0.1, "interests": ["music"]},
+        {"en": "A guitar pick set with a tin", "ar": "طقم ريشات جيتار في علبة", "why_en": "Players lose them constantly, so a set is genuinely useful.", "why_ar": "العازفين بيضيعوها باستمرار، فالطقم مفيد فعلًا.", "share": 0.15, "interests": ["music"]},
+        {"en": "A game controller grip case", "ar": "جراب لدراع الجيمز", "why_en": "Protects the thing they use most and costs less than replacing it.", "why_ar": "بيحمي الحاجة اللي بيستخدمها أكتر وبيتكلف أقل من إنه يشتري غيرها.", "share": 0.4, "interests": ["gaming", "tech"]},
+        {"en": "A deck of a card game for two", "ar": "لعبة كوتشينة للاتنين", "why_en": "It is really a gift of an evening together, not an object.", "why_ar": "في الحقيقة دي هدية ليلة تقعدوا فيها مع بعض، مش غرض.", "share": 0.35, "interests": ["gaming", "home"]},
+        {"en": "A wool beanie", "ar": "طاقية صوف", "why_en": "Gets worn all winter, needs no size guessing, and never feels like too much.", "why_ar": "بتتلبس طول الشتا، مش محتاجة تعرف مقاس، ومش بتبان زيادة.", "share": 0.4, "interests": ["fashion"]},
+        {"en": "A pair of good socks", "ar": "شراب محترم", "why_en": "The most underrated gift: everyone uses them and nobody buys the good ones.", "why_ar": "أكتر هدية مش مقدّرة: الكل بيستخدمها ومحدش بيشتري النوع الكويس.", "share": 0.3, "interests": ["fashion"]},
+        {"en": "A lip balm and hand cream pair", "ar": "بلسم شفايف وكريم إيد", "why_en": "Small, used daily, and easy to keep in a bag.", "why_ar": "صغيرين، بيتستخدموا يوميًا، وسهل يفضلوا في الشنطة.", "share": 0.3, "interests": ["beauty", "wellness"]},
+        {"en": "A bath salt jar", "ar": "برطمان ملح حمام", "why_en": "It gives them a reason to stop for half an hour, which is the actual gift.", "why_ar": "بيديهم حجة يوقفوا نص ساعة، ودي الهدية الحقيقية.", "share": 0.3, "interests": ["wellness", "home"]},
+        {"en": "A chew toy and a bag of treats", "ar": "لعبة عضاضة وكيس treats", "why_en": "For a pet owner, the pet's happiness is their happiness.", "why_ar": "لصاحب حيوان، فرحة الحيوان هي فرحته.", "share": 0.3, "interests": ["pets"]},
+        {"en": "A catnip toy set", "ar": "طقم ألعاب كات نيب", "why_en": "Cheap, and it buys them ten minutes of comedy at home.", "why_ar": "رخيص، وبيجيب لهم عشر دقايق ضحك في البيت.", "share": 0.2, "interests": ["pets"]},
+        {"en": "A set of cookie cutters", "ar": "طقم قطاعات بسكويت", "why_en": "For someone who bakes, it is the excuse to make something this weekend.", "why_ar": "للي بيخبز، دي الحجة إنه يعمل حاجة الويكند ده.", "share": 0.3, "interests": ["baking", "kitchen"]},
+        {"en": "A vanilla and cinnamon spice kit", "ar": "طقم توابل فانيليا وقرفة", "why_en": "Small jars of good spice change every cake they make for a year.", "why_ar": "برطمانات صغيرة من توابل كويسة بتغيّر كل كيكة هيعملها لمدة سنة.", "share": 0.35, "interests": ["baking", "kitchen"]},
+        {"en": "A pair of gardening gloves", "ar": "جوانتي زراعة", "why_en": "The gardener's hands are the first thing that suffers, and nobody gifts gloves.", "why_ar": "إيد اللي بيزرع أول حاجة تتعب، ومحدش بيهدي جوانتي.", "share": 0.35, "interests": ["plants", "outdoors"]},
+        {"en": "A folding picnic blanket", "ar": "بطانية بيك نيك بتتقفل", "why_en": "It makes a normal weekend into a plan, which is better than another object.", "why_ar": "بتحوّل ويكند عادي لخطة، وده أحسن من غرض كمان.", "share": 0.55, "interests": ["outdoors", "travel"]},
+        {"en": "A refillable water bottle", "ar": "زجاجة مية تتعمر", "why_en": "Used daily, saves money, and quietly fits anyone's routine.", "why_ar": "بتتستخدم يوميًا، بتوفّر فلوس، وبتدخل في روتين أي حد بهدوء.", "share": 0.4, "interests": ["fitness", "outdoors"]},
+        {"en": "A pack of good AA batteries and a torch", "ar": "باك بطاريات وكشاف صغير", "why_en": "The gift nobody asks for and everybody needs at 9pm in a power cut.", "why_ar": "هدية محدش بيطلبها وكلنا بنحتاجها ٩ بالليل وقت ما النور يقطع.", "share": 0.3, "interests": ["home", "tech"]},
+        {"en": "A recipe notebook to fill in", "ar": "نوتبوك وصفات يتكتب فيه", "why_en": "It asks them to write their own food down, which is a compliment.", "why_ar": "بيطلب منهم يكتبوا أكلهم، وده مجاملة.", "share": 0.25, "interests": ["kitchen", "writing"]},
+        {"en": "A yoga strap and block", "ar": "حزام وبلوك يوجا", "why_en": "The two things beginners borrow every class and never own.", "why_ar": "الحاجتين اللي المبتدئ بيستلفهم كل حصة وعمره ما بيشتريهم.", "share": 0.45, "interests": ["yoga", "fitness"]},
+        {"en": "A small tool kit for the drawer", "ar": "طقم عدّة صغير للدرج", "why_en": "It turns a small household disaster into a five-minute fix.", "why_ar": "بيحوّل مصيبة صغيرة في البيت لإصلاح خمس دقايق.", "share": 0.6, "interests": ["diy", "home"]},
     ],
     "mid": [
-        {"ar": "ستاند موبايل من خشب طبيعي", "en": "A wooden phone stand",
-         "why_ar": "لأنه بيستخدم موبايله طول اليوم، والستاند بيفضل على المكتب وبيتفكرك كل مرة.",
-         "why_en": "They use their phone all day, and a stand stays on the desk and gets remembered.",
-         "var_ar": "خشب طبيعي بزاوية ثابتة، من غير أي إلكترونيات.", "var_en": "Solid wood at a fixed angle, no electronics.",
-         "cau_ar": "اتأكد إنه بيتحمل وزن الموبايل بكيسه.", "cau_en": "Check it holds the phone with a case on.",
-         "share": 0.30},
-        {"ar": "كتاب هارد كوفر من اللي بيحبوه", "en": "A hardcover by an author they love",
-         "why_ar": "لأنه شخصي وبيفضل، واختيار كاتب هو بيحبه بيبان إنك عارف ذوقه مش بس المناسبة.",
-         "why_en": "Because it is personal and permanent, and picking an author they love shows you know their taste, not just the occasion.",
-         "var_ar": "طبعة أصلية بغلاف قوي، مش نسخة مصغرة.", "var_en": "An original edition with a strong cover, not an abridged copy.",
-         "cau_ar": "لو مكتبته كبيرة، اسأل حد قريب منه الأول.", "cau_en": "If their library is big, ask someone close to them first.",
-         "share": 0.25},
-        {"ar": "اشتراك تجربة قهوة مختصة لمرة واحدة", "en": "A one-off specialty coffee experience",
-         "why_ar": "لأنها تجربة مش غرض، فهتفضل ذكرى بعد المناسبة بدل ما تتحط في درج وتتنسي.",
-         "why_en": "Because it is an experience, not another object, so it becomes a memory instead of something forgotten in a drawer.",
-         "var_ar": "جلسة تذوق أو تحضير، مش محاضرة نظرية.", "var_en": "A tasting or brewing session, not a theoretical lecture.",
-         "cau_ar": "اختار موعدًا مرنًا يقدر يغيّره.", "cau_en": "Choose a flexible date they can change.",
-         "share": 0.60},
-        {"ar": "زيت زيتون حلو مع زجاجة تتحفظ", "en": "Good olive oil in a bottle worth keeping",
-         "why_ar": "لأنها هدية مطبخ بتستخدم وتخلص، فمش هتتكدس على الرف وبتفكّرك مع كل أكلة.",
-         "why_en": "Because it is a kitchen gift that gets used up, so it never clutters a shelf and it brings you up with every meal.",
-         "var_ar": "زجاجة داكنة ٥٠٠ مل، حموضة أقل من ٠.٥٪.", "var_en": "A 500 ml dark bottle, acidity under 0.5%.",
-         "cau_ar": "لو بيشتري زيت بلده دايمًا، جرّب نوع مختلف تمامًا.", "cau_en": "If they always buy their local oil, pick a completely different one.",
-         "share": 0.30},
-        {"ar": "شال أو سكارف من قماش محترم", "en": "A scarf in a fabric that lasts",
-         "why_ar": "لأنه بيتلبس طول الشتا ومش محتاج تعرف مقاس، فقليل المخاطرة وكثير الاستخدام.",
-         "why_en": "Because it is worn all winter and needs no size, so it is low risk and high use.",
-         "var_ar": "صوف أو كشمير مخلوط، لون محايد.", "var_en": "Wool or a cashmere blend, in a neutral colour.",
-         "cau_ar": "اتأكد إنه مبيلبسش صوف خشن عادة.", "cau_en": "Check that they are fine with wool.",
-         "share": 0.50},
+        {"en": "A hand grinder for coffee", "ar": "مطحنة قهوة يدوية", "why_en": "Grinding fresh is the step that actually changes the taste, and a coffee person notices it on the first cup.", "why_ar": "الطحن الطازة هو الخطوة اللي بتغيّر الطعم فعلًا، وبيبان من أول فنجان.", "share": 0.55, "interests": ["coffee"]},
+        {"en": "A three-month bean subscription", "ar": "اشتراك بُن لمدة ٣ شهور", "why_en": "It arrives every month, so the gift keeps showing up long after the day.", "why_ar": "بيوصل كل شهر، فالهدية بتفضل تظهر بعد المناسبة بفترة طويلة.", "share": 0.85, "interests": ["coffee"]},
+        {"en": "A specialty coffee brewing kit", "ar": "طقم تحضير قهوة مختصة", "why_en": "Dripper, filters and a cup together give them a hobby rather than an object.", "why_ar": "القطّارة والفلتر والكوب مع بعض بيدّوه هواية مش غرض.", "share": 0.75, "interests": ["coffee", "kitchen"]},
+        {"en": "A hardcover edition of a book they love", "ar": "نسخة هارد كوفر من كتاب بيحبه", "why_en": "Replacing a paperback they love with the edition it deserves is a very personal gift.", "why_ar": "إنك تبدّل نسخة ورقية بيحبها بالطبعة اللي تستاهلها، ده اهداء شخصي جدًا.", "share": 0.45, "interests": ["books"]},
+        {"en": "A bookshop voucher and a note of three titles", "ar": "فاتورة مكتبة + ترشيح ٣ كتب", "why_en": "You give the choice and the taste at once, which is the hard part.", "why_ar": "بتدي الاختيار والذوق في نفس الوقت، وده الجزء الصعب.", "share": 0.6, "interests": ["books"]},
+        {"en": "A set of three cookbooks by cuisine", "ar": "٣ كتب طبخ لمطابخ مختلفة", "why_en": "It turns 'what do we cook' into a month of plans.", "why_ar": "بيحوّل سؤال «نطبخ إيه» لخطط شهر كامل.", "share": 0.75, "interests": ["kitchen", "baking"]},
+        {"en": "A cast iron pan", "ar": "حلة حديد زهر", "why_en": "The one pan people keep for thirty years and cook everything in.", "why_ar": "الحلة الوحيدة اللي بتفضل مع الواحد ٣٠ سنة وبيطبخ فيها كل حاجة.", "share": 0.65, "interests": ["kitchen"]},
+        {"en": "A chef's knife with a sharpening stone", "ar": "سكينة شيف مع حجر سن", "why_en": "A blunt knife is the real reason cooking feels like work.", "why_ar": "السكينة التلم هي السبب الحقيقي إن الطبخ بيحسسك إنه شقا.", "share": 0.7, "interests": ["kitchen"]},
+        {"en": "A digital kitchen scale", "ar": "ميزان مطبخ ديجيتال", "why_en": "Baking stops being guesswork the moment they have one.", "why_ar": "الخبز بيبطّل تخمين في اللحظة اللي يكون فيها ميزان.", "share": 0.35, "interests": ["baking", "kitchen"]},
+        {"en": "A set of glass storage jars", "ar": "طقم برطمانات تخزين زجاج", "why_en": "It fixes a daily annoyance and makes the shelf look like someone cares.", "why_ar": "بيحل إزعاج يومي وبيخلي الرف شكله حد مهتم.", "share": 0.5, "interests": ["kitchen", "home"]},
+        {"en": "A weighted blanket", "ar": "بطانية تقيلة", "why_en": "For someone who does not sleep well, it is the gift they would never justify buying.", "why_ar": "لحد نومه مش مظبوط، دي الهدية اللي عمره ما هيبرّر شراها.", "share": 0.85, "interests": ["wellness", "home"]},
+        {"en": "A good pillow", "ar": "مخدة كويسة", "why_en": "Everyone has a bad pillow and nobody replaces it.", "why_ar": "كلنا عندنا مخدة وحشة ومحدش بيغيّرها.", "share": 0.7, "interests": ["wellness", "home"]},
+        {"en": "A desk lamp with warm light", "ar": "أباجورة مكتب بنور دافي", "why_en": "It changes eight hours of their day and looks after their eyes.", "why_ar": "بتغيّر ٨ ساعات من يومه وبتريّح عينه.", "share": 0.6, "interests": ["home", "tech", "learning"]},
+        {"en": "A mechanical keyboard", "ar": "كيبورد ميكانيكال", "why_en": "For anyone who types all day, it is the upgrade they feel every hour.", "why_ar": "لأي حد بيكتب طول اليوم، ده التطوير اللي بيحسه كل ساعة.", "share": 0.85, "interests": ["tech", "writing"]},
+        {"en": "A wireless charging stand", "ar": "ستاند شحن لاسلكي", "why_en": "It removes one small daily annoyance, which is what good gifts do.", "why_ar": "بيشيل إزعاج صغير يومي، وده اللي بتعمله الهدايا الكويسة.", "share": 0.5, "interests": ["tech"]},
+        {"en": "Noise-cancelling earbuds", "ar": "إيربودز بعزل ضجيج", "why_en": "For a commuter or an open-plan office, silence is the actual present.", "why_ar": "لحد بيسافر كل يوم أو شغال في أوضة مفتوحة، السكوت هو الهدية الحقيقية.", "share": 0.9, "interests": ["tech", "music"]},
+        {"en": "A small Bluetooth speaker", "ar": "سبيكر بلوتوث صغير", "why_en": "It turns any kitchen or balcony into a place people want to sit.", "why_ar": "بيحوّل أي مطبخ أو بلكونة لمكان الناس بتحب تقعد فيه.", "share": 0.65, "interests": ["music", "home"]},
+        {"en": "A record or a vinyl of an album they love", "ar": "أسطوانة ألبوم بيحبه", "why_en": "It makes a favourite album into something they can hold.", "why_ar": "بيحوّل ألبوم مفضل لحاجة يقدر يمسكها في إيده.", "share": 0.6, "interests": ["music"]},
+        {"en": "A pair of running shoes for their distance", "ar": "جزمه ركض مناسبة لمسافته", "why_en": "A runner replaces shoes on a schedule, so this is a gift they will actually use up.", "why_ar": "الجري بيتطلب تغيير جزمه بانتظام، فدي هدية هتتستخدم لآخر نفس.", "share": 0.9, "interests": ["fitness", "sports"]},
+        {"en": "A fitness tracker", "ar": "ساعة تتبع لياقة", "why_en": "It gives a goal-oriented person numbers to chase, which is what motivates them.", "why_ar": "بتدي اللي بيحب الأهداف أرقام يجري وراها، وده اللي بيحركه.", "share": 0.85, "interests": ["fitness", "tech"]},
+        {"en": "A yoga mat that does not slip", "ar": "مات يوجا مش بيزحلق", "why_en": "The cheap mat is why people stop going; a good one is an invitation.", "why_ar": "المات الرخيص هو سبب إن الناس بتسيب؛ الكويس دعوة.", "share": 0.55, "interests": ["yoga", "fitness"]},
+        {"en": "A small camera bag", "ar": "شنطة كاميرا صغيرة", "why_en": "For a photographer it means the camera leaves the house more often.", "why_ar": "بالنسبة للمصور معناها إن الكاميرا هتخرج من البيت أكتر.", "share": 0.7, "interests": ["photography", "travel"]},
+        {"en": "A 50mm prime lens", "ar": "عدسة ٥٠ مم ثابتة", "why_en": "The one lens that changes how a beginner sees, and it fits most bodies.", "why_ar": "العدسة اللي بتغيّر نظر المبتدئ، وبتناسب أغلب الكاميرات.", "share": 0.9, "interests": ["photography"]},
+        {"en": "A framed print of a photo they took", "ar": "برنت مأطّر لصورة هو صوّرها", "why_en": "You are telling them their work is worth a wall, which no object can say.", "why_ar": "إنت بتقولهم إن شغلهم يستاهل حيطة، ومفيش غرض بيقول كده.", "share": 0.55, "interests": ["photography", "art", "home"]},
+        {"en": "A big potted plant with a proper stand", "ar": "نبتة كبيرة على ستاند", "why_en": "It changes a corner of the flat, not just a shelf.", "why_ar": "بتغيّر ركنة في الشقة مش رف بس.", "share": 0.7, "interests": ["plants", "home"]},
+        {"en": "A set of good gardening tools", "ar": "طقم عدّة زراعة محترم", "why_en": "The upgrade a gardener keeps saying they will buy next year.", "why_ar": "التطوير اللي المزارع بيقول كل سنة إنه هيجيبه السنة الجاية.", "share": 0.65, "interests": ["plants", "outdoors"]},
+        {"en": "A weekend hiking daypack", "ar": "شنطة تريك يوم واحد", "why_en": "It makes the trip possible instead of theoretical.", "why_ar": "بتخلي الرحلة ممكنة بدل ما تفضل كلام.", "share": 0.8, "interests": ["outdoors", "travel", "fitness"]},
+        {"en": "A pair of binoculars", "ar": "منظار ميدان", "why_en": "For a walker or a birdwatcher, it doubles what a normal walk gives them.", "why_ar": "للمشّاء أو اللي بيراقب الطيور، بيضاعف اللي بيتعمله المشي العادي.", "share": 0.85, "interests": ["outdoors"]},
+        {"en": "A travel wallet with a passport pocket", "ar": "محفظة سفر بجيب للباسبور", "why_en": "For someone who travels, it removes a small panic at every airport.", "why_ar": "للي بيسافر، بتشيل رهبة صغيرة في كل مطار.", "share": 0.45, "interests": ["travel"]},
+        {"en": "A packing cube set", "ar": "طقم تنظيم الشنطة", "why_en": "It quietly fixes the messiest part of travelling.", "why_ar": "بيصلّح أكركب جزء في السفر بهدوء.", "share": 0.45, "interests": ["travel"]},
+        {"en": "A board game for their group size", "ar": "لعبة بورد لعدد أصحابه", "why_en": "It gives a group a reason to meet again next week.", "why_ar": "بتدي الشلة سبب يتقابلوا تاني الأسبوع الجاي.", "share": 0.75, "interests": ["gaming", "home"]},
+        {"en": "A gaming headset", "ar": "هيدست للجيمز", "why_en": "It upgrades the thing they spend their evenings doing.", "why_ar": "بتطوّر الحاجة اللي بيقضي فيها ليله.", "share": 0.85, "interests": ["gaming", "tech"]},
+        {"en": "A retro console with two controllers", "ar": "كونسول ريترو بذراعين", "why_en": "It is really a gift of a night with the person who grew up with it.", "why_ar": "في الحقيقة هي هدية ليلة مع الشخص اللي اتربى على الجهاز ده.", "share": 0.9, "interests": ["gaming"]},
+        {"en": "A watercolour starter set", "ar": "طقم بداية ألوان مائية", "why_en": "For a person who says they cannot draw, the materials are permission to try.", "why_ar": "لحد بيقول مش بيرسم، العدة نفسها إذن إنه يجرّب.", "share": 0.6, "interests": ["art"]},
+        {"en": "A museum membership for a year", "ar": "عضوية متحف لسنة", "why_en": "It gives twelve Sundays of plans instead of one afternoon.", "why_ar": "بتدي ١٢ حد يوم خطط بدل بعد ضهر واحد.", "share": 0.9, "interests": ["art", "learning"]},
+        {"en": "A workshop or class picked for them", "ar": "ورشة أو كورس مختار ليه", "why_en": "You are buying them the start of something, not an object to store.", "why_ar": "إنت بتشتريله بداية حاجة، مش غرض يتخزن.", "share": 0.85, "interests": ["learning", "art"]},
+        {"en": "A leather notebook cover", "ar": "غلاف جلد للنوتبوك", "why_en": "It makes a habit feel worth keeping.", "why_ar": "بيخلي العادة تحس إنها تستاهل تفضل.", "share": 0.55, "interests": ["writing", "stationery"]},
+        {"en": "A fountain pen with a converter", "ar": "قلم حبر مع كونفرتر", "why_en": "Writing by hand changes when the pen is good, and it lasts decades.", "why_ar": "الكتابة بالإيد بتتغير لما القلم يبقى كويس، وبيفضل عشرات السنين.", "share": 0.6, "interests": ["writing", "stationery"]},
+        {"en": "A skincare set for their actual skin type", "ar": "طقم عناية بالبشرة لنوع بشرته", "why_en": "Picking the right type proves you looked, not just bought.", "why_ar": "اختيار النوع الصح بيثبت إنك بصّيت، مش اشتريت وخلاص.", "share": 0.75, "interests": ["beauty", "wellness"]},
+        {"en": "A haircut or treatment voucher at their salon", "ar": "فاتورة حلاقة أو علاج في صالونهم", "why_en": "It is the treat they pay for grudgingly and enjoy every time.", "why_ar": "دي الحاجة اللي بيدفع فيها وهو متضايق وبيستمتع بيها كل مرة.", "share": 0.6, "interests": ["beauty"]},
+        {"en": "A pet camera with a treat dispenser", "ar": "كاميرا للحيوان بتطلع treats", "why_en": "It answers the question every pet owner has at work.", "why_ar": "بترد على السؤال اللي كل صاحب حيوان بيسأله وهو في الشغل.", "share": 0.9, "interests": ["pets", "tech"]},
     ],
     "large": [
-        {"ar": "حقيبة ظهر للابتوب", "en": "A laptop backpack",
-         "why_ar": "لأنها حاجة بيستخدمها كل يوم في الشغل أو الدراسة، والسعر فيها بيروح للمتانة مش للماركة.",
-         "why_en": "It gets used every day for work or study, and the money goes to build quality rather than a logo.",
-         "var_ar": "جيب مبطن للابتوب وقماش مقاوم للمية.", "var_en": "A padded laptop sleeve and water-resistant fabric.",
-         "cau_ar": "اتأكد من مقاس اللابتوب قبل الشراء.", "cau_en": "Check the laptop size before buying.",
-         "share": 0.55},
-        {"ar": "شنطة سفر ويكند", "en": "A weekend travel bag",
-         "why_ar": "لأنها عملية وبتعيش سنين، وبتبان مدروسة من غير مخاطرة في الذوق.",
-         "why_en": "Because it is practical, lasts years, and looks considered without a taste risk.",
-         "var_ar": "قماش سميك أو جلد طبيعي، بسحّاب معدني.", "var_en": "Heavy canvas or real leather, with a metal zip.",
-         "cau_ar": "اتأكد إن مقاسها مناسب لطيران الكابينة.", "cau_en": "Check it fits cabin size if they fly.",
-         "share": 0.55},
-        {"ar": "مكبر صوت بلوتوث محترم", "en": "A proper Bluetooth speaker",
-         "why_ar": "لأنه بيملا أوضة صوت نضيف، وده النوع اللي بيفضل مستخدم سنين بدل ما يتنسى.",
-         "why_en": "It fills a room with clean sound and is the kind of thing that stays in use for years.",
-         "var_ar": "صوت أكبر وبطارية أطول، ومقاوم للرشاش.", "var_en": "Bigger sound, longer battery, splash-resistant.",
-         "cau_ar": "اتأكد من منفذ الشحن المستخدم قبل الشراء.", "cau_en": "Check which charging port it uses.",
-         "share": 0.45},
-        {"ar": "عشاء هيفتكروه", "en": "A dinner they will remember",
-         "why_ar": "لأنها تجربة مش غرض، وبتناسب أي سقف ميزانية تقريبًا، والذكرى بتفضل أطول من أي حاجة بتتعلق.",
-         "why_en": "Because it is an experience, not an object, it fits almost any ceiling, and the memory outlasts anything you hang on a wall.",
-         "var_ar": "مطعم صغير بموعد مضمون، مش قائمة طويلة.", "var_en": "A small restaurant with a confirmed booking, not a long menu.",
-         "cau_ar": "اتأكد من أي حساسية أكل قبل الحجز.", "cau_en": "Check for food allergies before booking.",
-         "share": 0.55},
-        {"ar": "ورشة أو تجربة مختارة بعناية", "en": "A workshop or class picked carefully",
-         "why_ar": "لأنها مرتبطة بهوايته من غير ما تكون متوقعة، فهتوصله إنك ملاحظ ذوقه مش بس عارف المناسبة.",
-         "why_en": "Because it matches their hobby without being predictable, it shows you notice their taste, not just the occasion.",
-         "var_ar": "ورشة يوم واحد، مواد مشمولة.", "var_en": "A single-day workshop with materials included.",
-         "cau_ar": "اتأكد إن الموعد مش في وقت سفر أو شغل.", "cau_en": "Make sure the date is not during work or travel.",
-         "share": 0.60},
+        {"en": "An espresso machine for the home", "ar": "ماكينة إسبريسو للبيت", "why_en": "It turns a daily £4 habit into a morning they own.", "why_ar": "بتحوّل عادة يومية بفلوس لمزاج بقى بتاعه.", "share": 0.85, "interests": ["coffee", "kitchen"]},
+        {"en": "A coffee subscription with a grinder", "ar": "اشتراك قهوة مع مطحنة", "why_en": "The pair removes every excuse for a bad cup at home.", "why_ar": "الاتنين مع بعض بيشيلوا أي حجة لفنجان وحش في البيت.", "share": 0.9, "interests": ["coffee"]},
+        {"en": "A barista course", "ar": "كورس باريستا", "why_en": "For someone who loves coffee, the skill outlasts the machine.", "why_ar": "للي بيحب القهوة، المهارة بتفضل أكتر من الماكينة.", "share": 0.8, "interests": ["coffee", "learning"]},
+        {"en": "A signed or first edition of their favourite book", "ar": "نسخة موقّعة أو طبعة أولى لكتابه المفضل", "why_en": "It is the copy they would never buy themselves and never lend out.", "why_ar": "دي النسخة اللي عمره ما هيشتريها لنفسه وعمره ما هيسلفها لحد.", "share": 0.9, "interests": ["books"]},
+        {"en": "A reading chair with a good lamp", "ar": "كرسي قراية مع أباجورة كويسة", "why_en": "You are building the corner where they disappear for an hour.", "why_ar": "إنت بتبني الركنة اللي بيغيب فيها ساعة.", "share": 0.95, "interests": ["books", "home"]},
+        {"en": "A stand mixer", "ar": "عجانة استاند", "why_en": "The one machine that makes a baker's Sunday possible.", "why_ar": "الماكينة الوحيدة اللي بتخلي حد يوم الخبّاز ممكن.", "share": 0.95, "interests": ["baking", "kitchen"]},
+        {"en": "A proper chef's knife set", "ar": "طقم سكاكين شيف", "why_en": "For someone who cooks for people, the tools change the food.", "why_ar": "للي بيطبخ لغيره، العدة بتغيّر الأكل.", "share": 0.8, "interests": ["kitchen"]},
+        {"en": "A cooking class for two", "ar": "كلاس طبخ لاتنين", "why_en": "It is a gift of an evening together plus a skill they keep.", "why_ar": "هدية ليلة مع بعض + مهارة بتفضل.", "share": 0.9, "interests": ["kitchen", "learning"]},
+        {"en": "A wine fridge for six bottles", "ar": "تلاجة نبيت لست زجاجات", "why_en": "For someone who hosts, it is the upgrade that makes hosting easy.", "why_ar": "لحد بيستضيف، ده التطوير اللي بيخلي الاستضافة سهلة.", "share": 0.95, "interests": ["wine", "kitchen"]},
+        {"en": "A set of good glassware", "ar": "طقم كاسات محترم", "why_en": "Guests notice glasses before they notice the drink.", "why_ar": "الضيوف بياخدوا بالهم من الكاسات قبل المشروب.", "share": 0.75, "interests": ["wine", "home"]},
+        {"en": "A weekend travel bag", "ar": "شنطة سفر ويكند", "why_en": "It is the bag people keep for a decade and take on every good trip.", "why_ar": "دي الشنطة اللي بتفضل عشر سنين وبتخرج في كل رحلة حلوة.", "share": 0.85, "interests": ["travel"]},
+        {"en": "A carry-on that survives the hold", "ar": "شنطة كابين بتستحمل الشحن", "why_en": "It removes the one stress of every cheap flight.", "why_ar": "بتشيل التوتر الوحيد في كل رحلة اقتصادية.", "share": 0.9, "interests": ["travel"]},
+        {"en": "A two-night hotel night for their anniversary", "ar": "ليلتين فندق في جوازهم", "why_en": "A memory is the only gift nobody already owns.", "why_ar": "الذكرى هي الهدية الوحيدة اللي محدش عنده نسخة منها.", "share": 0.95, "interests": ["travel", "wellness"]},
+        {"en": "A proper camera body", "ar": "بودي كاميرا محترم", "why_en": "For someone who shoots every week, it is the ceiling they keep hitting.", "why_ar": "للي بيصوّر كل أسبوع، دي السقف اللي بيخبط فيه دايمًا.", "share": 0.95, "interests": ["photography"]},
+        {"en": "A photography workshop with a working photographer", "ar": "ورشة تصوير مع مصور شغال", "why_en": "It buys them a way of seeing, not another lens.", "why_ar": "بتشتريله طريقة نظر، مش عدسة كمان.", "share": 0.85, "interests": ["photography", "learning"]},
+        {"en": "A printer for their own photos", "ar": "طابعة لصوره", "why_en": "It closes the gap between taking photos and living with them.", "why_ar": "بتقفل الفرق بين إنك تصوّر وإنك تعيش مع الصور.", "share": 0.9, "interests": ["photography", "home"]},
+        {"en": "A good pair of binoculars or a spotting scope", "ar": "منظار قوي أو تلسكوب صغير", "why_en": "It opens a whole hobby they can do on any walk.", "why_ar": "بتفتح هواية كاملة يقدر يعملها في أي مشية.", "share": 0.9, "interests": ["outdoors"]},
+        {"en": "A tent for two", "ar": "خيمة لاتنين", "why_en": "It turns camping from an idea into a weekend plan.", "why_ar": "بتحوّل التخييم من فكرة لخطة ويكند.", "share": 0.9, "interests": ["outdoors", "travel"]},
+        {"en": "A bicycle service and a proper lock", "ar": "صيانة عجلة وقفل محترم", "why_en": "The lock is what lets them leave the bike outside without fear.", "why_ar": "القفل هو اللي بيخليهم يسيبوا العجلة بره من غير خوف.", "share": 0.75, "interests": ["cycling", "outdoors"]},
+        {"en": "A smart watch for their training", "ar": "ساعة ذكية للتمرين", "why_en": "It gives a goal person the data they actually chase.", "why_ar": "بتدي اللي بيحب الأهداف البيانات اللي بيجري وراها.", "share": 0.95, "interests": ["fitness", "tech"]},
+        {"en": "A year at their gym or club", "ar": "اشتراك سنة في الجيم أو النادي", "why_en": "It removes the monthly excuse of not having paid yet.", "why_ar": "بيشيل حجة الشهرية اللي لسه مدفعتهاش.", "share": 0.9, "interests": ["fitness", "sports"]},
+        {"en": "A physiotherapy session pack", "ar": "باك جلسات علاج طبيعي", "why_en": "For someone with a desk job and a bad back, it is care disguised as a gift.", "why_ar": "لحد شغال على مكتب وضهره بيتعب، دي رعاية في شكل هدية.", "share": 0.85, "interests": ["wellness", "fitness"]},
+        {"en": "A spa day for two", "ar": "يوم سبا لاتنين", "why_en": "It is a whole day off, which nobody buys for themselves.", "why_ar": "يوم كامل إجازة، ومحدش بيشتريها لنفسه.", "share": 0.95, "interests": ["wellness", "beauty"]},
+        {"en": "A professional massage course of six", "ar": "٦ جلسات مساج محترف", "why_en": "Six sessions is enough to actually fix something, unlike one.", "why_ar": "٦ جلسات كفاية إنهم يصلّحوا حاجة فعلًا، مش جلسة واحدة.", "share": 0.9, "interests": ["wellness"]},
+        {"en": "A tailoring voucher for a made-to-measure shirt", "ar": "فاتورة خياط لقمیص على المقاس", "why_en": "A shirt cut for them is something they feel every time they wear it.", "why_ar": "القميص اللي على المقاس حاجة بيحسها كل مرة بيلبسها.", "share": 0.85, "interests": ["fashion"]},
+        {"en": "A good leather jacket", "ar": "جاكيت جلد محترم", "why_en": "The piece people keep for fifteen years and hand down.", "why_ar": "القطعة اللي بتفضل ١٥ سنة وبتتورّث.", "share": 0.95, "interests": ["fashion"]},
+        {"en": "A pair of good boots", "ar": "بوت محترم", "why_en": "Boots are the difference between walking a city and dragging through it.", "why_ar": "البوت هو الفرق بين إنك تتمشى في البلد أو تجرّ نفسك فيها.", "share": 0.9, "interests": ["fashion", "outdoors"]},
+        {"en": "A good office chair", "ar": "كرسي مكتب محترم", "why_en": "Eight hours a day of their back, which is the most-used thing they own.", "why_ar": "٨ ساعات في اليوم من ضهره، وده أكتر حاجة بيستخدمها.", "share": 0.95, "interests": ["home", "tech", "wellness"]},
+        {"en": "A large monitor for their desk", "ar": "شاشة كبيرة للمكتب", "why_en": "It changes how they work every single day, not just on weekends.", "why_ar": "بتغيّر طريقة شغله كل يوم، مش في الويكند بس.", "share": 0.9, "interests": ["tech"]},
+        {"en": "A laptop backpack that protects properly", "ar": "شنطة لابتوب بتحمي بجد", "why_en": "One drop costs more than the bag, so it pays for itself.", "why_ar": "وقعة واحدة بتكلف أكتر من الشنطة، فبتدفع تمنها.", "share": 0.75, "interests": ["tech", "travel"]},
+        {"en": "A digital piano with weighted keys", "ar": "بيانو ديجيتال بمفاتيح موزونة", "why_en": "Weighted keys are what make practice transfer to a real piano.", "why_ar": "المفاتيح الموزونة هي اللي بتخلي التمرين ينفع على بيانو حقيقي.", "share": 0.95, "interests": ["music", "learning"]},
+        {"en": "A studio recording session", "ar": "جلسة تسجيل في استوديو", "why_en": "For someone who writes songs, hearing them properly is the whole dream.", "why_ar": "لحد بيكتب أغاني، إنه يسمعها مظبوطة هو الحلم كله.", "share": 0.95, "interests": ["music", "writing"]},
+        {"en": "Concert tickets for the tour they mentioned", "ar": "تذاكر حفلة للتر اللي قال عليه", "why_en": "It proves you listened months ago, which is worth more than the ticket.", "why_ar": "بثبت إنك سمعته من شهور، وده أغلى من التذكرة.", "share": 0.8, "interests": ["music"]},
+        {"en": "A games console", "ar": "كونسول ألعاب", "why_en": "The one purchase a gamer keeps postponing for the family budget.", "why_ar": "الحاجة الوحيدة اللي الجيمر بيأجلها لميزانية البيت.", "share": 0.95, "interests": ["gaming"]},
+        {"en": "A racing wheel and pedals", "ar": "دركسيون ودواسات", "why_en": "It turns the game they already love into a different experience.", "why_ar": "بيحوّل اللعبة اللي بيحبها لتجربة تانية خالص.", "share": 0.9, "interests": ["gaming"]},
+        {"en": "A workshop with an artist they follow", "ar": "ورشة مع فنان بيتابعه", "why_en": "Access to the person is the part money usually cannot buy.", "why_ar": "الوصول للشخص نفسه هو الجزء اللي الفلوس عادةً مش بتجيبه.", "share": 0.85, "interests": ["art", "learning"]},
+        {"en": "An original small artwork", "ar": "عمل فني صغير أصلي", "why_en": "An original is a different thing to live with than a print.", "why_ar": "الأصلي حاجة تانية تعيش معاها غير البرنت.", "share": 0.9, "interests": ["art", "home"]},
+        {"en": "A course in the thing they keep talking about", "ar": "كورس في الحاجة اللي بيتكلم عنها دايمًا", "why_en": "It takes the thing they always mention and makes it real.", "why_ar": "بياخد الحاجة اللي بيذكرها كل مرة ويخليها حقيقية.", "share": 0.85, "interests": ["learning"]},
+        {"en": "A professional portrait session", "ar": "جلسة تصوير بورتريه احترافية", "why_en": "Most people have no good photo of themselves; this fixes that for years.", "why_ar": "أغلب الناس مفيهاش صورة كويسة لنفسها؛ دي بتحل ده لسنين.", "share": 0.8, "interests": ["photography", "beauty"]},
+        {"en": "A set of good knives and a board", "ar": "طقم سكاكين ولوح تقطيع", "why_en": "For a home cook, this is the upgrade that changes dinner every night.", "why_ar": "للطبّاخ البيتي، ده التطوير اللي بيغيّر العشا كل ليلة.", "share": 0.7, "interests": ["kitchen", "home"]},
     ],
 }
 
@@ -173,6 +206,34 @@ CONFIRM_WORDS = ["تمام", "اوك", "أوك", "اوكي", "ماشي", "يلا
 
 def is_arabic(text: str) -> bool:
     return bool(re.search(r"[\u0600-\u06FF]", text))
+
+
+def _match_currency(text: str) -> str | None:
+    """Currency by whole-word match; the longest matched word wins.
+
+    The old substring test made "le " match inside "couple", so "100 GBP ... a
+    couple" came back as EGP. Whole-word matching keeps "le" for Egyptian pounds
+    and lets "pound"/"gbp" win on their own.
+    """
+    low = text.lower()
+    order = list(CURRENCY_WORDS)
+    best: tuple[int, int, str] | None = None
+    for idx, code in enumerate(order):
+        for raw in CURRENCY_WORDS[code]:
+            w = raw.strip().lower()
+            if not w:
+                continue
+            if w.replace(" ", "").isalpha():
+                hit = re.search(r"(?<![^\W\d_])" + re.escape(w) + r"(?![^\W\d_])", low) if False else re.search(
+                    r"(?<![^\W\d_])" + re.escape(w) + r"(?![^\W\d_])", low)
+            else:
+                hit = re.search(re.escape(w), low)
+            if not hit:
+                continue
+            cand = (len(w), -idx, code)
+            if best is None or cand > best:
+                best = cand
+    return best[2] if best else None
 
 
 def parse_budget(text: str) -> tuple[float | None, str | None]:
@@ -194,12 +255,7 @@ def parse_budget(text: str) -> tuple[float | None, str | None]:
             break
         except ValueError:
             continue
-    currency = None
-    for code, words in CURRENCY_WORDS.items():
-        if any(w in lowered for w in words):
-            currency = code
-            break
-    return amount, currency
+    return amount, _match_currency(text)
 
 
 def fetch_rates(base: str) -> dict[str, Any] | None:
@@ -220,6 +276,15 @@ def fetch_rates(base: str) -> dict[str, Any] | None:
 # One USD-based rate table, refreshed in the background, so a reply never waits
 # on a network call.
 _USD_TABLE: dict[str, Any] = {"at": 0.0, "rates": {}, "stamp": ""}
+
+# Units per USD, used only when the live FX table is empty. Approximate by
+# design and refreshed whenever the live table loads; without this the band
+# lookup collapsed to "mid" and every budget returned the same five ideas.
+STATIC_USD_RATES: dict[str, float] = {
+    "USD": 1.0, "EGP": 48.5, "EUR": 0.92, "GBP": 0.78, "SAR": 3.75,
+    "AED": 3.67, "KWD": 0.31, "QAR": 3.64, "TRY": 34.5, "INR": 84.0,
+    "CAD": 1.38, "AUD": 1.52, "JPY": 152.0,
+}
 USD_TTL = float(os.getenv("GB_FX_TTL", "900"))
 
 
@@ -265,43 +330,94 @@ def _to_usd(amount: float, currency: str, rates: dict[str, Any] | None) -> float
         return cached
     if currency == "USD":
         return amount
-    if not rates:
-        return None
-    try:
-        return amount * float(rates["rates"]["USD"])
-    except Exception:
-        return None
+    if rates:
+        try:
+            return amount * float(rates["rates"]["USD"])
+        except Exception:
+            pass
+    static = STATIC_USD_RATES.get(currency)
+    return (amount / static) if static else None
+
+
+_RELATIONS: list[tuple[tuple[str, ...], str, str]] = [
+    (("مراتي", "جوزي", "زوجتي", "زوجي", "wife", "husband"), "شريك حياتك", "your partner"),
+    (("ماما", "أمي", "امي", "mother", "mum", "mom"), "ماما", "your mum"),
+    (("بابا", "أبويا", "ابويا", "father", "dad"), "بابا", "your dad"),
+    (("أختي", "اختي", "sister"), "أختك", "your sister"),
+    (("أخويا", "اخويا", "brother"), "أخوك", "your brother"),
+    (("صاحبي", "صحابي", "صديقي", "friend", "bestie"), "صاحبك", "your friend"),
+    (("زميلي", "زميل", "coworker", "colleague", "co-worker"), "زميلك في الشغل", "your coworker"),
+    (("جار", "neighbor", "neighbour"), "جارك", "your neighbour"),
+    (("مديري", "boss", "manager"), "مديرك", "your boss"),
+    (("ابني", "بنتي", "son", "daughter", "kid"), "ابنك", "your kid"),
+    (("أستاذ", "teacher"), "مدرّسك", "your teacher"),
+    (("جوزين", "عروسين", "couple"), "العروسين", "the couple"),
+]
 
 
 def _guess_recipient(text: str) -> tuple[str, str]:
+    """Who the gift is for: an explicit relationship first, then their interest."""
     lowered = text.lower()
-    if any(w in lowered for w in ["قهوة", "coffee", "كافيين"]):
-        return "حد بيحب القهوة", "someone who loves coffee"
-    if any(w in lowered for w in ["قراية", "كتاب", "book", "reading"]):
-        return "حد بيحب القراية", "someone who reads"
-    if any(w in lowered for w in ["مطبخ", "طبخ", "cook", "kitchen"]):
-        return "حد بيحب المطبخ", "someone who cooks"
-    if any(w in lowered for w in ["رياضة", "جيم", "gym", "sport"]):
-        return "حد بيهتم بالرياضة", "someone into fitness"
-    if any(w in lowered for w in ["ماما", "أمي", "mum", "mom", "mother"]):
-        return "ماما", "mum"
-    if any(w in lowered for w in ["بابا", "أبويا", "dad", "father"]):
-        return "بابا", "dad"
+    for words, ar, en in _RELATIONS:
+        if any(w in lowered for w in words):
+            return ar, en
+    for interest, words in INTEREST_WORDS.items():
+        if any(w in lowered for w in words):
+            label_ar = _INTEREST_LABEL_AR.get(interest)
+            label_en = _INTEREST_LABEL_EN.get(interest)
+            if label_ar and label_en:
+                return label_ar, label_en
     return "حد قريب منك", "someone close to you"
 
 
+_INTEREST_LABEL_AR = {
+    "coffee": "حد بيحب القهوة", "tea": "حد بيحب الشاي", "books": "حد بيحب القراية",
+    "writing": "حد بيكتب", "stationery": "حد بيحب الأدوات المكتبية", "kitchen": "حد بيحب الطبخ",
+    "baking": "حد بيخبز", "chocolate": "حد بيحب الشوكولاتة", "wine": "حد بيحب المشروبات",
+    "fitness": "حد بيهتم بالرياضة", "sports": "حد بيحب الرياضة", "yoga": "حد بيعمل يوجا",
+    "wellness": "حد بيهتم براحته", "beauty": "حد بيهتم بالعناية", "fashion": "حد بيهتم باللبس",
+    "travel": "حد بيسافر", "outdoors": "حد بيحب الطبيعة", "cycling": "حد بيركب عجلة",
+    "photography": "حد بيصوّر", "music": "حد بيحب المزيكا", "gaming": "حد بيلعب جيمز",
+    "tech": "حد بيحب التكنولوجيا", "art": "حد بيرسم", "learning": "حد بيحب يتعلم",
+    "plants": "حد بيحب الزرع", "pets": "حد عنده حيوان", "kids": "طفل",
+    "home": "حد بيهتم بالبيت", "diy": "حد بيصلّح بإيده", "cars": "حد بيحب العربيات",
+    "movies": "حد بيحب السينما",
+}
+_INTEREST_LABEL_EN = {
+    "coffee": "someone who loves coffee", "tea": "someone who drinks tea", "books": "someone who reads",
+    "writing": "someone who writes", "stationery": "someone who loves stationery", "kitchen": "someone who cooks",
+    "baking": "someone who bakes", "chocolate": "someone who loves chocolate", "wine": "someone who enjoys a drink",
+    "fitness": "someone into fitness", "sports": "a sports fan", "yoga": "someone who does yoga",
+    "wellness": "someone who looks after themselves", "beauty": "someone into skincare", "fashion": "someone into clothes",
+    "travel": "someone who travels", "outdoors": "someone who loves the outdoors", "cycling": "someone who cycles",
+    "photography": "someone who takes photos", "music": "someone who loves music", "gaming": "a gamer",
+    "tech": "someone into tech", "art": "someone who draws", "learning": "someone who loves learning",
+    "plants": "someone who gardens", "pets": "a pet owner", "kids": "a kid",
+    "home": "someone who cares about their home", "diy": "someone who fixes things", "cars": "a car person",
+    "movies": "someone who loves films",
+}
+
+
 def _guess_occasion(text: str) -> tuple[str, str]:
+    """Most specific occasion wins: Mother's Day is not Christmas, a baby is not Eid."""
     lowered = text.lower()
-    if any(w in lowered for w in ["عيد ميلاد", "birthday", "بِيرثداي"]):
-        return "عيد ميلاد", "birthday"
-    if any(w in lowered for w in ["جواز", "فرح", "wedding"]):
-        return "فرح", "wedding"
-    if any(w in lowered for w in ["كريسماس", "christmas", "عيد"]):
-        return "كريسماس", "Christmas"
-    if any(w in lowered for w in ["تخرج", "graduation"]):
-        return "تخرج", "graduation"
-    if any(w in lowered for w in ["بيبي", "مولود", "newborn", "baby"]):
-        return "مولود جديد", "a new baby"
+    rules: list[tuple[tuple[str, ...], str, str]] = [
+        (("عيد ميلاد", "birthday", "بِيرثداي", "birth day"), "عيد ميلاد", "birthday"),
+        (("عيد الأم", "عيد الام", "mother's day", "mothers day"), "عيد الأم", "Mother's Day"),
+        (("عيد الأب", "عيد الاب", "father's day", "fathers day"), "عيد الأب", "Father's Day"),
+        (("خطوبة", "engagement"), "خطوبة", "engagement"),
+        (("زفاف", "فرح", "جواز", "wedding"), "فرح", "wedding"),
+        (("مولود", "بيبي", "newborn", "new baby", "baby shower"), "مولود جديد", "a new baby"),
+        (("تخرج", "graduation"), "تخرج", "graduation"),
+        (("كريسماس", "christmas", "xmas"), "كريسماس", "Christmas"),
+        (("رمضان", "ramadan"), "رمضان", "Ramadan"),
+        (("عيد", "eid"), "عيد", "Eid"),
+        (("ترقية", "promotion", "new job", "شغل جديد"), "مناسبة شغل", "a work milestone"),
+        (("شكر", "thank you", "thanks"), "شكر", "a thank-you"),
+    ]
+    for words, ar, en in rules:
+        if any(w in lowered for w in words):
+            return ar, en
     return "مناسبة عادية", "no particular occasion"
 
 
@@ -357,11 +473,37 @@ def build_card(amount: float, currency: str, usd: float | None, recipient: str,
 
 
 INTEREST_WORDS = {
-    "coffee": ["قهوة", "coffee", "كافيين", "espresso", "فنجان"],
-    "books": ["كتاب", "قراية", "book", "reading", "رواية"],
-    "kitchen": ["مطبخ", "طبخ", "cook", "kitchen", "أكل"],
-    "fitness": ["رياضة", "جيم", "gym", "sport", "تمرين"],
-    "travel": ["سفر", "travel", "trip", "رحلات"],
+    "coffee": ["قهوة", "coffee", "كافيين", "espresso", "فنجان", "بن "],
+    "tea": ["شاي", "tea", "أعشاب", "herbal"],
+    "books": ["كتاب", "قراية", "قراءة", "book", "reading", "رواية", "مكتبة"],
+    "writing": ["كتابة", "writing", "كاتب", "writer", "دفتر", "journal"],
+    "stationery": ["أقلام", "قلم", "pen", "stationery", "نوتبوك", "notebook"],
+    "kitchen": ["مطبخ", "طبخ", "cook", "kitchen", "أكل", "chef", "وصفات"],
+    "baking": ["خبز", "حلويات", "baking", "bake", "كيك", "cake", "معجنات"],
+    "chocolate": ["شوكولاتة", "chocolate", "شيكولاتة", "كاكاو", "cocoa"],
+    "wine": ["نبيت", "wine", "بيرة", "beer", "مشروبات"],
+    "fitness": ["رياضة", "جيم", "gym", "sport", "تمرين", "workout", "fitness"],
+    "sports": ["كورة", "football", "soccer", "ماتش", "match", "رياضة"],
+    "yoga": ["يوجا", "yoga", "تأمل", "meditation", "stretch"],
+    "wellness": ["صحة", "wellness", "نوم", "sleep", "استرخاء", "relax", "سبا", "spa"],
+    "beauty": ["بشرة", "skincare", "مكياج", "makeup", "شعر", "hair", "عطر", "perfume"],
+    "fashion": ["لبس", "موضة", "fashion", "clothes", "هoodie", "شوز", "shoes", "جاكيت"],
+    "travel": ["سفر", "travel", "trip", "رحلات", "مطار", "airport", "فندق", "hotel"],
+    "outdoors": ["طبيعة", "outdoors", "تخييم", "camping", "هايكنج", "hiking", "مشي", "walk"],
+    "cycling": ["عجلة", "bike", "cycling", "دراجة", "bicycle"],
+    "photography": ["تصوير", "كاميرا", "photo", "camera", "photography", "صور"],
+    "music": ["مزيكا", "موسيقى", "music", "جيتار", "guitar", "أغاني", "songs", "حفلة", "concert"],
+    "gaming": ["جيمز", "ألعاب", "gaming", "game", "playstation", "xbox", "بلايستيشن"],
+    "tech": ["تكنولوجيا", "tech", "كمبيوتر", "computer", "لابتوب", "laptop", "موبايل", "phone", "جاجت", "gadget"],
+    "art": ["رسم", "art", "لوحة", "painting", "تصميم", "design", "ألوان"],
+    "learning": ["تعلم", "learning", "كورس", "course", "ورشة", "workshop", "لغة", "language"],
+    "plants": ["زرع", "نبات", "plant", "plants", "حديقة", "garden", "gardening", "بلكونة"],
+    "pets": ["كلب", "dog", "قطة", "cat", "pet", "حيوان", "عصافير"],
+    "kids": ["طفل", "kids", "أطفال", "baby", "لعبة أطفال", "مولود"],
+    "home": ["بيت", "home", "أوضة", "room", "ديكور", "decor", "مطبخ"],
+    "diy": ["diy", "نجارة", "woodwork", "عدة", "tools", "إصلاح", "fix"],
+    "cars": ["عربية", "car", "سيارة", "موتوسيكل", "motorcycle"],
+    "movies": ["سينما", "cinema", "فيلم", "movie", "مسلسل", "series"],
 }
 
 
@@ -380,75 +522,7 @@ def _score(row: dict[str, Any], interests: list[str]) -> int:
     return hits
 
 
-INTEREST_EXTRAS: dict[str, dict[str, list[dict[str, Any]]]] = {
-    "coffee": {
-        "small": [
-            {"ar": "بُن مختص محمّص قريب من تاريخ الطلب", "en": "Freshly roasted specialty coffee beans",
-             "why_ar": "لأنه بيحب القهوة بجد، فالبُن الطازة حاجة بيستهلكها ويطلب تاني، مش هدية بتتحط على الرف.",
-             "why_en": "Because they really love coffee, fresh beans get used up and re-ordered instead of sitting on a shelf.",
-             "var_ar": "محمّص فاتح أو وسط، ٢٥٠ جرام.", "var_en": "A light or medium roast, 250 g.",
-             "cau_ar": "اتأكد من تاريخ التحميص مش تاريخ الصلاحية.", "cau_en": "Check the roast date, not the best-before date.",
-             "share": 0.40, "interests": ["coffee"]},
-            {"ar": "قطّارة قهوة يدوية صغيرة", "en": "A small pour-over dripper",
-             "why_ar": "لأنها بتخلي تحضير القهوة طقس يومي بسيط، وبتدّي طعم أوضح من الماكينة العادية.",
-             "why_en": "It turns brewing into a small daily ritual and gives a cleaner cup than a regular machine.",
-             "var_ar": "سيراميك أو زجاج، مقاس لفنجان أو اتنين.", "var_en": "Ceramic or glass, sized for one or two cups.",
-             "cau_ar": "محتاجة فلتر ورقي، فلو مش بيستخدمه هات معاها علبة فلاتر.",
-             "cau_en": "It needs paper filters, so add a box if they do not have any.",
-             "share": 0.50, "interests": ["coffee"]},
-            {"ar": "كوب حراري للقهوة", "en": "An insulated coffee tumbler",
-             "why_ar": "لأنه بيشرب قهوة بره البيت كتير، والكوب ده بيحافظ على السخونة في الطريق.",
-             "why_en": "They drink coffee out of the house a lot, and this keeps it hot on the way.",
-             "var_ar": "ستانلس ستيل بغطاء محكم، ٣٥٠ مل.", "var_en": "Stainless steel with a tight lid, 350 ml.",
-             "cau_ar": "اتأكد إنه مناسب لغسالة الأطباق وبيحتفظ بالحرارة أكتر من ساعتين.",
-             "cau_en": "Check it is dishwasher-safe and holds heat for more than two hours.",
-             "share": 0.60, "interests": ["coffee"]},
-        ],
-        "mid": [
-            {"ar": "مطحنة قهوة يدوية", "en": "A hand coffee grinder",
-             "why_ar": "لأنها الخطوة اللي بتفرق فعلًا في الطعم، وأي حد بيحب القهوة بيحس بالفرق من أول مرة.",
-             "why_en": "Grinding is the step that actually changes the taste, and anyone who loves coffee notices it immediately.",
-             "var_ar": "مطحنة ستانلس بدرجات تحكم، مش كهرباء.", "var_en": "A stainless hand grinder with adjustable settings, not electric.",
-             "cau_ar": "المطاحن الرخيصة بتطلع تفاوت في الحجم، فاختار واحدة بتقييمات حقيقية.",
-             "cau_en": "Cheap grinders give an uneven grind, so pick one with real reviews.",
-             "share": 0.55, "interests": ["coffee"]},
-            {"ar": "سِت تحضير قهوة مختصة", "en": "A specialty coffee brewing kit",
-             "why_ar": "لأنه بيجمع القطّارة والفلتر والكوب في حاجة واحدة، فبتديله هواية مش غرض.",
-             "why_en": "It bundles the dripper, filters and a cup, so it gives them a hobby rather than an object.",
-             "var_ar": "سيراميك مع فلتر ورقي وكوب زجاجي.", "var_en": "Ceramic with paper filters and a glass cup.",
-             "cau_ar": "اتأكد إن القطع كلها من نفس المقاس.", "cau_en": "Make sure all the pieces match in size.",
-             "share": 0.75, "interests": ["coffee"]},
-            {"ar": "اشتراك بُن لثلاث شهور", "en": "A three-month bean subscription",
-             "why_ar": "لأنه بيوصل كل شهر، فالهدية بتفضل موجودة بعد المناسبة بشهور.",
-             "why_en": "It arrives every month, so the gift keeps showing up long after the occasion.",
-             "var_ar": "تحميص متوسط، ٢٥٠ جرام شهريًا.", "var_en": "A medium roast, 250 g a month.",
-             "cau_ar": "اتأكد إنه يقدر يوقف الاشتراك أو يغيّر النوع.",
-             "cau_en": "Check they can pause it or change the roast.",
-             "share": 0.85, "interests": ["coffee"]},
-        ],
-        "large": [
-            {"ar": "ماكينة إسبريسو منزلية", "en": "A home espresso machine",
-             "why_ar": "لأنها بتخليه يعمل قهوته بنفسه كل يوم، وده اللي بيفرق عند حد بيحب القهوة فعلًا.",
-             "why_en": "It lets them make their own coffee daily, which is what matters to someone who really loves it.",
-             "var_ar": "مضخة حقيقية وذراع بخار، مش كبسولات.", "var_en": "A real pump and steam wand, not capsules.",
-             "cau_ar": "الماركة بتفرق جدًا في السعر والخدمة، فالسعر يختلف حسب الماركة.",
-             "cau_en": "Brand changes the price and service a lot, so the price varies by brand.",
-             "share": 0.70, "interests": ["coffee"]},
-            {"ar": "دورة تحضير قهوة مع محمّص محلي", "en": "A brewing workshop with a local roaster",
-             "why_ar": "لأنها تجربة بيتعلم فيها حاجة جديدة عن هوايته، وبتفضل ذكرى مش غرض.",
-             "why_en": "It is an experience that teaches something new about their hobby and stays a memory, not an object.",
-             "var_ar": "جلسة يوم واحد، مواد مشمولة.", "var_en": "A single-day session with materials included.",
-             "cau_ar": "اتأكد إن الموعد مش في وقت سفر أو شغل.", "cau_en": "Make sure the date is not during work or travel.",
-             "share": 0.45, "interests": ["coffee"]},
-            {"ar": "طاحونة قهوة كهربائية", "en": "An electric burr grinder",
-             "why_ar": "لأنها بتوفر الوقت وبتحافظ على الطحنة متساوية، ودي الحاجة اللي بتفرق في كل فنجان.",
-             "why_en": "It saves time and keeps the grind even, which shows in every cup.",
-             "var_ar": "شفرات مسطحة ودرجات تحكم واضحة.", "var_en": "Flat burrs with clear settings.",
-             "cau_ar": "اتأكد من توفر قطع الغيار والضمان المحلي.", "cau_en": "Check spare parts and local warranty.",
-             "share": 0.55, "interests": ["coffee"]},
-        ],
-    },
-}
+INTEREST_EXTRAS: dict[str, dict[str, list[dict[str, Any]]]] = {}
 
 
 def _tag_catalogue() -> None:
@@ -462,27 +536,74 @@ def _tag_catalogue() -> None:
 
 _tag_catalogue()
 
-def order_items(band: str, text: str) -> list[dict[str, Any]]:
-    """Five ideas for the band, at least three matching the stated interest."""
+INTEREST_FAMILY: dict[str, set[str]] = {
+    "coffee": {"coffee", "tea", "kitchen", "chocolate"},
+    "tea": {"tea", "coffee", "wellness"},
+    "books": {"books", "writing", "stationery", "learning"},
+    "writing": {"writing", "books", "stationery"},
+    "stationery": {"stationery", "writing", "books", "art"},
+    "kitchen": {"kitchen", "baking", "home", "wine"},
+    "baking": {"baking", "kitchen", "chocolate"},
+    "chocolate": {"chocolate", "baking", "kitchen"},
+    "wine": {"wine", "kitchen", "home"},
+    "fitness": {"fitness", "sports", "wellness", "yoga", "outdoors"},
+    "sports": {"sports", "fitness", "outdoors"},
+    "yoga": {"yoga", "wellness", "fitness"},
+    "wellness": {"wellness", "beauty", "yoga", "fitness", "home"},
+    "beauty": {"beauty", "wellness", "fashion"},
+    "fashion": {"fashion", "beauty", "travel"},
+    "travel": {"travel", "outdoors", "tech", "fashion"},
+    "outdoors": {"outdoors", "travel", "fitness", "plants", "cycling"},
+    "cycling": {"cycling", "outdoors", "fitness"},
+    "photography": {"photography", "art", "tech", "travel"},
+    "music": {"music", "gaming", "tech", "art"},
+    "gaming": {"gaming", "tech", "music"},
+    "tech": {"tech", "gaming", "photography", "home", "music"},
+    "art": {"art", "photography", "writing", "home", "stationery"},
+    "learning": {"learning", "books", "art"},
+    "plants": {"plants", "outdoors", "home", "kitchen"},
+    "pets": {"pets", "home"},
+    "kids": {"kids", "home", "learning"},
+    "home": {"home", "kitchen", "plants", "wellness", "art"},
+    "diy": {"diy", "home", "tech"},
+    "cars": {"cars", "tech", "outdoors"},
+    "movies": {"movies", "music", "home"},
+}
+
+
+def order_items(band: str, text: str, count: int = 5) -> list[dict[str, Any]]:
+    """Five ideas for the band: at least three from the stated interest (or its
+    closest family), the rest rotated by the input itself so two different
+    people never get the same five. Same input always returns the same five.
+    """
     base = CATALOGUE[band]
     interests = _interests(text)
-    if not interests:
-        return base[:5]
-    picked: list[dict[str, Any]] = []
+    wanted = set(interests)
     for interest in interests:
-        for row in INTEREST_EXTRAS.get(interest, {}).get(band, []):
-            if row not in picked:
-                picked.append(row)
-        for row in base:
-            if interest in row.get("interests", ()) and row not in picked:
-                picked.append(row)
-    fillers = [r for r in base if not r.get("interests")] + [r for r in base if r.get("interests")]
-    for row in fillers:
-        if len(picked) >= 5:
-            break
-        if row not in picked:
-            picked.append(row)
-    return picked[:5]
+        wanted |= INTEREST_FAMILY.get(interest, set())
+    seed = int(hashlib.sha256((text or "").strip().lower().encode("utf-8")).hexdigest()[:12], 16)
+
+    exact = [r for r in base if set(r.get("interests", ())) & set(interests)]
+    primary = set(interests[:1]) | INTEREST_FAMILY.get(interests[0], set()) if interests else set()
+    near_primary = [r for r in base if r not in exact and set(r.get("interests", ())) & primary]
+    near = [r for r in base if r not in exact and r not in near_primary
+            and set(r.get("interests", ())) & wanted] + near_primary
+    rest = [r for r in base if r not in exact and r not in near]
+
+    def rot(rows: list[dict[str, Any]], k: int) -> list[dict[str, Any]]:
+        if not rows:
+            return []
+        k %= len(rows)
+        return rows[k:] + rows[:k]
+
+    picked = rot(exact, seed)[:3]
+    if len(picked) < 3:
+        picked += rot(near, seed)[: 3 - len(picked)]
+    need = count - len(picked)
+    if need > 0:
+        picked += rot(rest, seed // 7)[:need]
+    return picked[:count]
+
 
 def build_ideas(amount: float, currency: str, band: str, ar: bool, text: str = "") -> list[str]:
     """One line per idea. The reasons, the best version and the caution live in the card."""
@@ -545,7 +666,7 @@ def _close_lines(items: list[dict[str, Any]], amount: float, currency: str, ar: 
     ]
 
 AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
-AR_CURRENCY = {"EGP": "ج.م", "USD": "دولار", "EUR": "يورو", "SAR": "ريال", "AED": "درهم",
+AR_CURRENCY = {"EGP": "ج.م", "USD": "دولار", "EUR": "يورو", "GBP": "إسترليني", "SAR": "ريال", "AED": "درهم",
                "GBP": "جنيه إسترليني", "KWD": "دينار", "QAR": "ريال قطري"}
 
 
@@ -578,7 +699,8 @@ def make_share_link(payload: dict[str, Any]) -> str | None:
             return url
         card_id = str(data.get("id") or "").strip()
         return (SHARE_BASE.rstrip("/") + "/s/" + card_id) if card_id else None
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - never break the reply
+        _log.warning("share link failed: %s: %s", type(exc).__name__, exc)
         return None
 
 
@@ -616,9 +738,11 @@ def build_card_payload(amount: float, currency: str, usd: float | None, recipien
         price_txt = _money(amount * row["share"], currency, ar)
         name = row["ar"] if ar else row["en"]
         if ar:
-            note = f"أحسن نسخة: {row['var_ar']} · خلي بالك: {row['cau_ar']}"
+            note = (f"أحسن نسخة: {row.get('var_ar') or 'أشهر نسخة بتتباع'} · "
+                    f"خلي بالك: {row.get('cau_ar') or 'اقرأ المراجعات قبل الشراء'}")
         else:
-            note = f"Best version: {row['var_en']} · watch out: {row['cau_en']}"
+            note = (f"Best version: {row.get('var_en') or 'the best-reviewed one'} · "
+                    f"watch out: {row.get('cau_en') or 'read the reviews first'}")
         blocks.append({
             "type": "group",
             "direction": "column",
