@@ -34,7 +34,7 @@ function screenText(value) {
 __name(screenText, "screenText");
 
 // src/validate.js
-var CURRENCIES = Object.freeze(["EGP", "USD", "EUR", "SAR", "AED"]);
+var CURRENCIES = Object.freeze(["EGP", "USD", "EUR", "GBP", "SAR", "AED"]);
 var LIMITS = Object.freeze({
   occasion: 60,
   title: 80,
